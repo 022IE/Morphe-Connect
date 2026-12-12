@@ -46,7 +46,17 @@ class MainActivity : Activity() {
                                 if (item.isBrowsable && folderId != null) b.subscribe(folderId, object : MediaBrowser.SubscriptionCallback() {
                                     override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
                                         report("Folder $parentId count=${children.size}")
-                                        children.take(50).forEach { child -> report("Child id=${child.mediaId} title=${child.description.title} browsable=${child.isBrowsable} playable=${child.isPlayable}") }
+                                        children.take(50).forEach { child ->
+                                            report("Child id=${child.mediaId} title=${child.description.title} browsable=${child.isBrowsable} playable=${child.isPlayable}")
+                                            val id = child.mediaId
+                                            if (child.isBrowsable && id != null && id.startsWith("morphe-aa-library://collection/")) b.subscribe(id, object : MediaBrowser.SubscriptionCallback() {
+                                                override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
+                                                    report("Collection $parentId count=${children.size}")
+                                                    children.take(20).forEach { entry -> report("Entry id=${entry.mediaId} title=${entry.description.title} playable=${entry.isPlayable} browsable=${entry.isBrowsable}") }
+                                                }
+                                                override fun onError(parentId: String) { report("Collection error: $parentId") }
+                                            })
+                                        }
                                     }
                                     override fun onError(parentId: String) { report("Folder error: $parentId") }
                                 })
