@@ -14,6 +14,11 @@ class MainActivity : Activity() {
     private var browser: MediaBrowser? = null
     private var controller: MediaController? = null
     private fun report(s: String) { Log.i("MorpheDiag", s); output.append(s + "\n") }
+    private fun artwork(item: MediaBrowser.MediaItem) {
+        val d = item.description
+        val bitmap = d.iconBitmap
+        report("ART title=${d.title} subtitle=${d.subtitle} bitmap=${bitmap?.width}x${bitmap?.height} uriScheme=${d.iconUri?.scheme} uriHost=${d.iconUri?.host} uriPresent=${d.iconUri != null}")
+    }
     private val callback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) { report("STATE: ${state?.state} actions=${state?.actions}") }
         override fun onMetadataChanged(metadata: android.media.MediaMetadata?) { report("Metadata keys: ${metadata?.keySet()}") }
@@ -47,12 +52,12 @@ class MainActivity : Activity() {
                                     override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
                                         report("Folder $parentId count=${children.size}")
                                         children.take(50).forEach { child ->
-                                            report("Child id=${child.mediaId} title=${child.description.title} browsable=${child.isBrowsable} playable=${child.isPlayable}")
+                                            artwork(child)
                                             val id = child.mediaId
                                             if (child.isBrowsable && id != null && id.startsWith("morphe-aa-library://collection/")) b.subscribe(id, object : MediaBrowser.SubscriptionCallback() {
                                                 override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
                                                     report("Collection $parentId count=${children.size}")
-                                                    children.take(20).forEach { entry -> report("Entry id=${entry.mediaId} title=${entry.description.title} playable=${entry.isPlayable} browsable=${entry.isBrowsable}") }
+                                                    children.take(20).forEach { entry -> artwork(entry) }
                                                 }
                                                 override fun onError(parentId: String) { report("Collection error: $parentId") }
                                             })
