@@ -42,7 +42,8 @@ class MainActivity : Activity() {
                             report("Children count=${children.size}")
                             children.take(30).forEach { item ->
                                 report("Item id=${item.mediaId} browsable=${item.isBrowsable} playable=${item.isPlayable}")
-                                if (item.isBrowsable) b.subscribe(item.mediaId, object : MediaBrowser.SubscriptionCallback() {
+                                val folderId = item.mediaId
+                                if (item.isBrowsable && folderId != null) b.subscribe(folderId, object : MediaBrowser.SubscriptionCallback() {
                                     override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
                                         report("Folder $parentId count=${children.size}")
                                         children.take(50).forEach { child -> report("Child id=${child.mediaId} title=${child.description.title} browsable=${child.isBrowsable} playable=${child.isPlayable}") }
