@@ -40,7 +40,16 @@ class MainActivity : Activity() {
                     b.subscribe(b.root, object : MediaBrowser.SubscriptionCallback() {
                         override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
                             report("Children count=${children.size}")
-                            children.take(30).forEach { report("Item id=${it.mediaId} browsable=${it.isBrowsable} playable=${it.isPlayable}") }
+                            children.take(30).forEach { item ->
+                                report("Item id=${item.mediaId} browsable=${item.isBrowsable} playable=${item.isPlayable}")
+                                if (item.isBrowsable) b.subscribe(item.mediaId, object : MediaBrowser.SubscriptionCallback() {
+                                    override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
+                                        report("Folder $parentId count=${children.size}")
+                                        children.take(50).forEach { child -> report("Child id=${child.mediaId} title=${child.description.title} browsable=${child.isBrowsable} playable=${child.isPlayable}") }
+                                    }
+                                    override fun onError(parentId: String) { report("Folder error: $parentId") }
+                                })
+                            }
                         }
                         override fun onError(parentId: String) { report("Children error: $parentId") }
                     })
