@@ -18,19 +18,21 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import javax.net.ssl.X509KeyManager
+import javax.net.ssl.X509ExtendedKeyManager
 import org.json.JSONObject
 
 internal const val SERVICE_TYPE = "_morpheconnect._tcp."
 internal const val MAX_REQUEST = 32768
 internal const val MAX_RESPONSE = 768 * 1024
 internal val playbackOps = setOf("PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS")
-private const val KEY_ALIAS = "morphe-connect-player"
+private const val KEY_ALIAS = "morphe-connect-player-ec"
 private val base64 = Base64.getUrlEncoder().withoutPadding()
 private val proofFormat = Regex("[A-Za-z0-9_-]{43}")
 
@@ -59,15 +61,13 @@ internal object PlayerIdentity {
     fun server(context: Context): Pair<SSLContext, PlayerCode> {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (!store.containsAlias(KEY_ALIAS)) {
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                 initialize(
                     KeyGenParameterSpec.Builder(
                         KEY_ALIAS,
-                        KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
-                    ).setKeySize(2048)
+                        KeyProperties.PURPOSE_SIGN
+                    ).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                         .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                        .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
                         .build()
                 )
             }.generateKeyPair()
@@ -77,13 +77,16 @@ internal object PlayerIdentity {
         val code = PlayerCode(pin(store.getCertificate(KEY_ALIAS) as X509Certificate), token)
         val key = store.getKey(KEY_ALIAS, null) as PrivateKey
         val chain = arrayOf(store.getCertificate(KEY_ALIAS) as X509Certificate)
-        val manager = object : X509KeyManager {
+        val manager = object : X509ExtendedKeyManager() {
             override fun getClientAliases(type: String?, issuers: Array<Principal>?) = null
             override fun chooseClientAlias(types: Array<String>?, issuers: Array<Principal>?, socket: Socket?) = null
             override fun getServerAliases(type: String?, issuers: Array<Principal>?): Array<String>? =
-                if (type == "RSA") arrayOf(KEY_ALIAS) else null
+                if (type == "EC") arrayOf(KEY_ALIAS) else null
             override fun chooseServerAlias(type: String?, issuers: Array<Principal>?, socket: Socket?): String? =
                 getServerAliases(type, issuers)?.firstOrNull()
+            override fun chooseEngineServerAlias(
+                type: String?, issuers: Array<Principal>?, engine: SSLEngine?
+            ): String? = getServerAliases(type, issuers)?.firstOrNull()
             override fun getCertificateChain(alias: String?) = if (alias == KEY_ALIAS) chain.clone() else null
             override fun getPrivateKey(alias: String?) = if (alias == KEY_ALIAS) key else null
         }

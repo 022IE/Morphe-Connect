@@ -25,6 +25,7 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 
 internal class PlayerHostService : Service() {
@@ -75,6 +76,8 @@ internal class PlayerHostService : Service() {
                         workers.execute {
                             try {
                                 socket.use { if (!closed) handle(tls, socket, code) }
+                            } catch (e: SSLHandshakeException) {
+                                Log.d("ConnectCompanion", "LAN TLS handshake failed", e)
                             } catch (e: Exception) {
                                 Log.d("ConnectCompanion", "LAN request ended: " + e.javaClass.simpleName)
                             } finally {
