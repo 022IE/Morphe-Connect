@@ -17,14 +17,13 @@ import android.os.Handler
 import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 
@@ -37,7 +36,7 @@ internal class PlayerHostService : Service() {
     private val workers = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, SynchronousQueue())
     private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var closed = false
-    @Volatile private var listener: ServerSocket? = null
+    @Volatile private var listener: SSLServerSocket? = null
     private var multicast: WifiManager.MulticastLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -65,17 +64,20 @@ internal class PlayerHostService : Service() {
     private fun serve() {
         try {
             val (tls, code) = PlayerIdentity.server(this)
-            ServerSocket(0, 8).use { server ->
+            (tls.serverSocketFactory.createServerSocket(0, 8) as SSLServerSocket).use { server ->
                 listener = server
                 if (closed) return
+                server.enabledProtocols = server.supportedProtocols.filter {
+                    it == "TLSv1.2" || it == "TLSv1.3"
+                }.toTypedArray()
                 main.post { if (!closed) advertise(server.localPort, code) }
                 while (!closed) {
-                    val socket = server.accept()
+                    val socket = server.accept() as SSLSocket
                     connections.add(socket)
                     try {
                         workers.execute {
                             try {
-                                socket.use { if (!closed) handle(tls, socket, code) }
+                                socket.use { if (!closed) handle(socket, code) }
                             } catch (e: SSLHandshakeException) {
                                 Log.d("ConnectCompanion", "LAN TLS handshake failed", e)
                             } catch (e: Exception) {
@@ -126,25 +128,15 @@ internal class PlayerHostService : Service() {
         }
     }
 
-    private fun handle(tls: SSLContext, raw: Socket, code: PlayerCode) {
+    private fun handle(socket: SSLSocket, code: PlayerCode) {
         val wifi = wifiNetwork() ?: return
         val addresses = connectivity.getLinkProperties(wifi)?.linkAddresses ?: return
-        if (addresses.none { it.address.address.contentEquals(raw.localAddress.address) }) {
+        if (addresses.none { it.address.address.contentEquals(socket.localAddress.address) }) {
             Log.d("ConnectCompanion", "LAN connection arrived outside Wi-Fi")
             return
         }
-        (tls.socketFactory.createSocket(raw, raw.inetAddress.hostAddress, raw.port, true) as SSLSocket).use { socket ->
-            socket.useClientMode = false
-            socket.enabledProtocols = socket.supportedProtocols.filter {
-                it == "TLSv1.2" || it == "TLSv1.3"
-            }.toTypedArray()
-            socket.soTimeout = 4000
-            socket.startHandshake()
-            respond(socket, code)
-        }
-    }
-
-    private fun respond(socket: SSLSocket, code: PlayerCode) {
+        socket.soTimeout = 4000
+        socket.startHandshake()
         val envelope = DataInputStream(socket.inputStream).readJson(MAX_REQUEST)
         if (envelope.optInt("version") != 1 || !sameSecret(code.token, envelope.optString("token"))) return
         val request = envelope.getJSONObject("request")

@@ -5,34 +5,24 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.security.KeyPairGenerator
-import java.security.KeyStore
-import java.net.Socket
 import java.security.MessageDigest
-import java.security.Principal
-import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.security.spec.ECGenParameterSpec
 import java.util.Base64
-import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLEngine
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import javax.net.ssl.X509ExtendedKeyManager
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 
 internal const val SERVICE_TYPE = "_morpheconnect._tcp."
 internal const val MAX_REQUEST = 32768
 internal const val MAX_RESPONSE = 768 * 1024
 internal val playbackOps = setOf("PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS")
-private const val KEY_ALIAS = "morphe-connect-player-ec"
 private val base64 = Base64.getUrlEncoder().withoutPadding()
 private val proofFormat = Regex("[A-Za-z0-9_-]{43}")
 
@@ -59,38 +49,23 @@ internal object PlayerIdentity {
 
     @Synchronized
     fun server(context: Context): Pair<SSLContext, PlayerCode> {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (!store.containsAlias(KEY_ALIAS)) {
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
-                initialize(
-                    KeyGenParameterSpec.Builder(
-                        KEY_ALIAS,
-                        KeyProperties.PURPOSE_SIGN
-                    ).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                        .build()
-                )
-            }.generateKeyPair()
-        }
+        // A software identity avoids relying on TLS signing support in hardware-backed keys
+        // on older Android builds. The PEM stays in private, non-backed-up app storage.
         val prefs = context.getSharedPreferences("lan_host", Context.MODE_PRIVATE)
-        val token = prefs.getString("token", null) ?: base64.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)).also { check(prefs.edit().putString("token", it).commit()) }
-        val code = PlayerCode(pin(store.getCertificate(KEY_ALIAS) as X509Certificate), token)
-        val key = store.getKey(KEY_ALIAS, null) as PrivateKey
-        val chain = arrayOf(store.getCertificate(KEY_ALIAS) as X509Certificate)
-        val manager = object : X509ExtendedKeyManager() {
-            override fun getClientAliases(type: String?, issuers: Array<Principal>?) = null
-            override fun chooseClientAlias(types: Array<String>?, issuers: Array<Principal>?, socket: Socket?) = null
-            override fun getServerAliases(type: String?, issuers: Array<Principal>?): Array<String>? =
-                if (type == "EC") arrayOf(KEY_ALIAS) else null
-            override fun chooseServerAlias(type: String?, issuers: Array<Principal>?, socket: Socket?): String? =
-                getServerAliases(type, issuers)?.firstOrNull()
-            override fun chooseEngineServerAlias(
-                type: String?, issuers: Array<Principal>?, engine: SSLEngine?
-            ): String? = getServerAliases(type, issuers)?.firstOrNull()
-            override fun getCertificateChain(alias: String?) = if (alias == KEY_ALIAS) chain.clone() else null
-            override fun getPrivateKey(alias: String?) = if (alias == KEY_ALIAS) key else null
+        val saved = prefs.getString("identity", null)
+        val identity = saved?.let(HeldCertificate::decode) ?: HeldCertificate.Builder()
+            .ecdsa256()
+            .commonName("Morphe Connect")
+            .duration(3650, java.util.concurrent.TimeUnit.DAYS)
+            .build()
+        val token = prefs.getString("token", null)
+            ?: base64.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
+        if (saved == null || !prefs.contains("token")) {
+            val pem = identity.certificatePem() + identity.privateKeyPkcs8Pem()
+            check(prefs.edit().putString("identity", pem).putString("token", token).commit())
         }
-        return SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(manager), null, null) } to code
+        val tls = HandshakeCertificates.Builder().heldCertificate(identity).build().sslContext()
+        return tls to PlayerCode(pin(identity.certificate), token)
     }
 
     fun client(expectedPin: String): SSLContext {
