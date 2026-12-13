@@ -1,0 +1,69 @@
+name: Morphe upstream analysis
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/upstream-analysis.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream
+        run: |
+          for attempt in 1 2 3; do
+            git clone --depth 1 https://github.com/MorpheApp/morphe-patches.git upstream && break
+            sleep 10
+          done
+          test -d upstream/.git
+      - name: Inventory candidate hooks
+        run: |
+          mkdir -p reports
+          git -C upstream rev-parse HEAD > reports/upstream-revision.txt
+          git -C upstream ls-files > reports/files.txt
+          python3 - <<'PY'
+          import pathlib,re
+          root=pathlib.Path('upstream')
+          groups={'cast':r'cast|sonos|upnp|mediaroute','playback':r'playFromMediaId|playFromUri|playbackState|videoId|seekTo|MediaController','fingerprints':r'Fingerprint|fingerprint'}
+          for name,pattern in groups.items():
+              with open('reports/'+name+'.txt','w') as out:
+                  for p in root.rglob('*'):
+                      if p.suffix not in ('.kt','.java','.xml','.md'): continue
+                      if '.git' in p.parts: continue
+                      for i,line in enumerate(p.read_text(errors='replace').splitlines(),1):
+                          if re.search(pattern,line,re.I):
+                              out.write(f'{p.relative_to(root)}:{i}: {line[:500]}\n')
+          PY
+          wc -l reports/*.txt
+          echo 'Matches are candidates, not verified hooks.' >> "$GITHUB_STEP_SUMMARY"
+          cat reports/upstream-revision.txt >> "$GITHUB_STEP_SUMMARY"
+          wc -l reports/*.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-analysis
+          path: reports/
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: SDK
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+      - run: gradle :app:assembleDebug :app:testDebugUnitTest --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-build
+          path: app/build/outputs/apk/debug/*.apk
