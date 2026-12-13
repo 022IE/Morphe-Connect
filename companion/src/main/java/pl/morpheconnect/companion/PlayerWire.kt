@@ -4,21 +4,26 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.net.Socket
 import java.security.MessageDigest
+import java.security.Principal
+import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Base64
-import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import javax.net.ssl.X509KeyManager
 import org.json.JSONObject
 
 internal const val SERVICE_TYPE = "_morpheconnect._tcp."
@@ -70,10 +75,19 @@ internal object PlayerIdentity {
         val prefs = context.getSharedPreferences("lan_host", Context.MODE_PRIVATE)
         val token = prefs.getString("token", null) ?: base64.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)).also { check(prefs.edit().putString("token", it).commit()) }
         val code = PlayerCode(pin(store.getCertificate(KEY_ALIAS) as X509Certificate), token)
-        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(store, null)
+        val key = store.getKey(KEY_ALIAS, null) as PrivateKey
+        val chain = arrayOf(store.getCertificate(KEY_ALIAS) as X509Certificate)
+        val manager = object : X509KeyManager {
+            override fun getClientAliases(type: String?, issuers: Array<Principal>?) = null
+            override fun chooseClientAlias(types: Array<String>?, issuers: Array<Principal>?, socket: Socket?) = null
+            override fun getServerAliases(type: String?, issuers: Array<Principal>?): Array<String>? =
+                if (type == "RSA") arrayOf(KEY_ALIAS) else null
+            override fun chooseServerAlias(type: String?, issuers: Array<Principal>?, socket: Socket?): String? =
+                getServerAliases(type, issuers)?.firstOrNull()
+            override fun getCertificateChain(alias: String?) = if (alias == KEY_ALIAS) chain.clone() else null
+            override fun getPrivateKey(alias: String?) = if (alias == KEY_ALIAS) key else null
         }
-        return SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) } to code
+        return SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(manager), null, null) } to code
     }
 
     fun client(expectedPin: String): SSLContext {
@@ -108,6 +122,12 @@ internal fun Context.wifiNetwork(): Network? {
         manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 }
+
+internal fun Context.multicastLock(tag: String): WifiManager.MulticastLock =
+    applicationContext.getSystemService(WifiManager::class.java).createMulticastLock(tag).apply {
+        setReferenceCounted(false)
+        acquire()
+    }
 
 internal fun DataInputStream.readJson(limit: Int): JSONObject {
     val size = readInt()

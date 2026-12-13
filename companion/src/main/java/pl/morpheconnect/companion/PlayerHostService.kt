@@ -9,19 +9,22 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.util.Log
 import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 internal class PlayerHostService : Service() {
@@ -33,7 +36,8 @@ internal class PlayerHostService : Service() {
     private val workers = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, SynchronousQueue())
     private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var closed = false
-    @Volatile private var listener: SSLServerSocket? = null
+    @Volatile private var listener: ServerSocket? = null
+    private var multicast: WifiManager.MulticastLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,6 +52,7 @@ internal class PlayerHostService : Service() {
         try {
             check(pairingCapability(this) != null) { "Najpierw sparuj Companion z Morphe." }
             check(wifiNetwork() != null) { "Połącz odtwarzacz z Wi-Fi." }
+            multicast = multicastLock("MorpheConnectHost")
             player.bind()
             Thread(::serve, "Morphe LAN listener").start()
         } catch (e: Exception) {
@@ -59,22 +64,19 @@ internal class PlayerHostService : Service() {
     private fun serve() {
         try {
             val (tls, code) = PlayerIdentity.server(this)
-            (tls.serverSocketFactory.createServerSocket(0, 8) as SSLServerSocket).use { server ->
+            ServerSocket(0, 8).use { server ->
                 listener = server
                 if (closed) return
-                server.enabledProtocols = server.supportedProtocols.filter {
-                    it == "TLSv1.2" || it == "TLSv1.3"
-                }.toTypedArray()
                 main.post { if (!closed) advertise(server.localPort, code) }
                 while (!closed) {
-                    val socket = server.accept() as SSLSocket
+                    val socket = server.accept()
                     connections.add(socket)
                     try {
                         workers.execute {
                             try {
-                                socket.use { if (!closed) handle(socket, code) }
-                            } catch (_: Exception) {
-                                // Malformed, disconnected and unauthenticated clients are isolated.
+                                socket.use { if (!closed) handle(tls, socket, code) }
+                            } catch (e: Exception) {
+                                Log.d("ConnectCompanion", "LAN request ended: " + e.javaClass.simpleName)
                             } finally {
                                 connections.remove(socket)
                             }
@@ -121,12 +123,25 @@ internal class PlayerHostService : Service() {
         }
     }
 
-    private fun handle(socket: SSLSocket, code: PlayerCode) {
+    private fun handle(tls: SSLContext, raw: Socket, code: PlayerCode) {
         val wifi = wifiNetwork() ?: return
         val addresses = connectivity.getLinkProperties(wifi)?.linkAddresses ?: return
-        if (addresses.none { it.address == socket.localAddress }) return
-        socket.soTimeout = 4000
-        socket.startHandshake()
+        if (addresses.none { it.address.address.contentEquals(raw.localAddress.address) }) {
+            Log.d("ConnectCompanion", "LAN connection arrived outside Wi-Fi")
+            return
+        }
+        (tls.socketFactory.createSocket(raw, raw.inetAddress.hostAddress, raw.port, true) as SSLSocket).use { socket ->
+            socket.useClientMode = false
+            socket.enabledProtocols = socket.supportedProtocols.filter {
+                it == "TLSv1.2" || it == "TLSv1.3"
+            }.toTypedArray()
+            socket.soTimeout = 4000
+            socket.startHandshake()
+            respond(socket, code)
+        }
+    }
+
+    private fun respond(socket: SSLSocket, code: PlayerCode) {
         val envelope = DataInputStream(socket.inputStream).readJson(MAX_REQUEST)
         if (envelope.optInt("version") != 1 || !sameSecret(code.token, envelope.optString("token"))) return
         val request = envelope.getJSONObject("request")
@@ -173,6 +188,7 @@ internal class PlayerHostService : Service() {
     override fun onDestroy() {
         closed = true
         registration?.let { runCatching { nsd.unregisterService(it) } }
+        multicast?.release()
         runCatching { listener?.close() }
         connections.forEach { runCatching { it.close() } }
         workers.shutdownNow()

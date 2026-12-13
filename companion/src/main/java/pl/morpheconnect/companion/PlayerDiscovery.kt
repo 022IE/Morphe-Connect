@@ -8,7 +8,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-internal class PlayerDiscovery(context: Context) {
+internal class PlayerDiscovery(private val context: Context) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val instanceName = Regex("^(.+) \\[([A-Za-z0-9_-]{16})](?: \\(\\d+\\))?$")
 
@@ -42,14 +42,19 @@ internal class PlayerDiscovery(context: Context) {
             override fun onStopDiscoveryFailed(type: String, errorCode: Int) = stopped.countDown()
             override fun onDiscoveryStopped(type: String) = stopped.countDown()
         }
-        nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        val multicast = context.multicastLock("MorpheConnectDiscovery")
         try {
+            nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
             done.await(2500, TimeUnit.MILLISECONDS)
             error.get()?.let { throw IllegalStateException(it) }
             return found.values.sortedBy { it.name }
         } finally {
-            if (runCatching { nsd.stopServiceDiscovery(listener) }.isSuccess) {
-                stopped.await(500, TimeUnit.MILLISECONDS)
+            try {
+                if (runCatching { nsd.stopServiceDiscovery(listener) }.isSuccess) {
+                    stopped.await(500, TimeUnit.MILLISECONDS)
+                }
+            } finally {
+                multicast.release()
             }
         }
     }
