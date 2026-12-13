@@ -24,6 +24,7 @@ class JamService: Service() {
  val result=JSONObject().put("ok",supported)
  if(op=="VIEW") result.put("session",JSONObject().put("role","Idle"))
  if(!supported) result.put("error","Diagnostic mode: operation disabled")
+ android.util.Log.i("ConnectCompanion","Response "+op.take(40)+" ok="+result.optBoolean("ok"))
  reply?.writeNoException(); reply?.writeString(result.toString())
  return true
  }
