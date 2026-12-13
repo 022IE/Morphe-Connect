@@ -20,6 +20,8 @@ class MainActivity : Activity() {
     private lateinit var stop: Button
     private lateinit var reveal: Button
     private var codeVisible = false
+    private var shownStatus: PlayerHostService.Status? = null
+    private var shownCodeVisible = false
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -82,6 +84,9 @@ class MainActivity : Activity() {
 
     private fun showStatus() {
         val state = PlayerHostService.hostStatus
+        if (shownStatus == state && shownCodeVisible == codeVisible) return
+        shownStatus = state
+        shownCodeVisible = codeVisible
         playerStatus.text = state.message
         start.isEnabled = !state.active && pairingCapability(this) != null
         stop.isEnabled = state.active
