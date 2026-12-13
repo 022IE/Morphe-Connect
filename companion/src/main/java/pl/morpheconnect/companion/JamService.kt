@@ -5,6 +5,7 @@ import android.os.*
 import org.json.JSONObject
 import java.security.MessageDigest
 class JamService: Service() {
+ private val remote by lazy { RemotePlayer(this) }
  private val descriptor="app.morphe.jam.ipc.IJamCompanion"
  private val binder=object: Binder() {
  init { attachInterface(null,descriptor) }
@@ -12,18 +13,30 @@ class JamService: Service() {
  if(code!=IBinder.FIRST_CALL_TRANSACTION) return super.onTransact(code,data,reply,flags)
  data.enforceInterface(descriptor)
  val packages=packageManager.getPackagesForUid(Binder.getCallingUid())
- if(packages?.singleOrNull()!="app.morphe.android.apps.youtube.music") throw SecurityException("Unpaired caller")
+ if(packages?.singleOrNull() != MORPHE_PACKAGE) throw SecurityException("Unpaired caller")
  val cap=data.readString() ?: ""
  val expected=getSharedPreferences("pair",0).getString("cap","") ?: ""
  if(expected.length!=64 || !MessageDigest.isEqual(expected.toByteArray(),cap.toByteArray())) throw SecurityException("Invalid capability")
  val raw=data.readString() ?: ""
  require(raw.length<=32768)
- val op=JSONObject(raw).optString("op")
+ val request = JSONObject(raw)
+ val op = request.optString("op")
  android.util.Log.i("ConnectCompanion","Authenticated operation: "+op.take(40))
- val supported=op=="HELLO" || op=="VIEW"
- val result=JSONObject().put("ok",supported)
- if(op=="VIEW") result.put("session",JSONObject().put("role","Idle"))
- if(!supported) result.put("error","Diagnostic mode: operation disabled")
+ val result = when (op) {
+     "HELLO" -> JSONObject().put("ok", true)
+     "VIEW" -> JSONObject().put("ok", true)
+         .put("session", JSONObject().put("role", "Idle").put("paired", true))
+     "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL" -> try {
+         remote.call(request)
+     } catch (e: IllegalArgumentException) {
+         playerError(e.message ?: "Nieprawidłowe żądanie.")
+     } catch (e: IllegalStateException) {
+         playerError(e.message ?: "Odtwarzacz niedostępny.")
+     } catch (_: Exception) {
+         playerError("Nie można połączyć się z odtwarzaczem. Sprawdź Wi-Fi i kod parowania.")
+     }
+     else -> playerError("Diagnostic mode: operation disabled")
+ }
  android.util.Log.i("ConnectCompanion","Response "+op.take(40)+" ok="+result.optBoolean("ok"))
  reply?.writeNoException(); reply?.writeString(result.toString())
  return true
