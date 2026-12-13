@@ -34,6 +34,15 @@ jobs:
           fi
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey
       - run: gradle --no-daemon :app:assembleDebug :companion:assembleDebug
+      - name: Verify companion APK signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          actual=$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs companion/build/outputs/apk/debug/companion-debug.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          echo "Expected certificate: $expected"
+          echo "APK certificate: $actual"
+          test "$expected" = "$actual"
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-diagnostics
