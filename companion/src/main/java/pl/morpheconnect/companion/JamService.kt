@@ -20,8 +20,10 @@ class JamService: Service() {
  require(raw.length<=32768)
  val op=JSONObject(raw).optString("op")
  android.util.Log.i("ConnectCompanion","Authenticated operation: "+op.take(40))
- val result=JSONObject().put("ok",op=="HELLO")
- if(op!="HELLO") result.put("error","Diagnostic mode: operation disabled")
+ val supported=op=="HELLO" || op=="VIEW"
+ val result=JSONObject().put("ok",supported)
+ if(op=="VIEW") result.put("session",JSONObject().put("role","Idle"))
+ if(!supported) result.put("error","Diagnostic mode: operation disabled")
  reply?.writeNoException(); reply?.writeString(result.toString())
  return true
  }
