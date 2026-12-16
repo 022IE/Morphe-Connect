@@ -145,6 +145,12 @@ internal class PlayerHostService : Service() {
         val response = try {
             synchronized(player) {
                 when (request.optString("op")) {
+                    "PLAY_ENDPOINT" -> {
+                        val raw = request.getString("endpoint")
+                        require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
+                        require(raw.matches(Regex("[A-Za-z0-9+/]+={0,2}"))) { "Nieprawidłowe polecenie." }
+                        player.call(request)
+                    }
                     "HELLO", "SNAPSHOT", in playbackOps -> player.call(request)
                     "PLAY_VIDEO" -> playVideo(request)
                     else -> playerError("Nieobsługiwana operacja.")

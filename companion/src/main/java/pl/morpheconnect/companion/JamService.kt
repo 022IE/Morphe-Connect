@@ -18,14 +18,13 @@ class JamService: Service() {
  val expected=getSharedPreferences("pair",0).getString("cap","") ?: ""
  if(expected.length!=64 || !MessageDigest.isEqual(expected.toByteArray(),cap.toByteArray())) throw SecurityException("Invalid capability")
  val raw=data.readString() ?: ""
- require(raw.length<=32768)
+ require(raw.length<=MAX_REQUEST)
  val request = JSONObject(raw)
  val op = request.optString("op")
  android.util.Log.i("ConnectCompanion","Authenticated operation: "+op.take(40))
  val result = when (op) {
      "HELLO" -> JSONObject().put("ok", true)
-     "VIEW" -> JSONObject().put("ok", true)
-         .put("session", JSONObject().put("role", "Idle").put("paired", true))
+     "VIEW", "END", "PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS", "ADD", "PLAY_NEXT", "PLAY_ENDPOINT",
      "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL" -> try {
          remote.call(request)
      } catch (e: IllegalArgumentException) {

@@ -30,18 +30,39 @@ internal class RemotePlayer(private val context: Context) {
     fun call(request: JSONObject): JSONObject = when (request.getString("op")) {
         "LAN_LIST" -> list()
         "LAN_SELECT" -> select(request)
-        "LAN_LOCAL" -> {
+        "LAN_LOCAL", "END" -> {
             check(prefs.edit().remove("selected").commit())
             endpoint = null
-            JSONObject().put("ok", true)
+            idleView()
         }
+        "VIEW" -> view()
         "LAN_SNAPSHOT" -> selectedCall(JSONObject().put("op", "SNAPSHOT"))
         "LAN_CONTROL" -> {
             val command = request.getJSONObject("command")
             require(command.getString("op") in playbackOps) { "Nieobsługiwane sterowanie." }
             selectedCall(command)
         }
+        in playbackOps -> selectedCall(request)
         else -> playerError("Nieobsługiwana operacja.")
+    }
+
+    private fun idleView() = JSONObject().put("ok", true)
+        .put("session", JSONObject().put("role", "Idle").put("paired", true))
+
+    private fun participantSession(id: String) = JSONObject()
+        .put("role", "Participant").put("paired", true).put("lan", true)
+        .put("allowGuestEdits", true).put("id", id)
+
+    private fun view(): JSONObject {
+        val id = prefs.getString("selected", null) ?: return idleView()
+        val snapshot = try {
+            selectedCall(JSONObject().put("op", "SNAPSHOT"), timeoutMs = 4000)
+        } catch (_: Exception) {
+            playerError("Odtwarzacz Wi-Fi niedostępny.")
+        }
+        // Elapsed realtime is device-local. Stamp the sample on the controller.
+        snapshot.optJSONObject("clock")?.put("receivedAt", android.os.SystemClock.elapsedRealtime())
+        return snapshot.put("session", participantSession(id))
     }
 
     fun playVideo(videoId: String): JSONObject {
@@ -79,7 +100,8 @@ internal class RemotePlayer(private val context: Context) {
         if (!hello.optBoolean("ok")) return hello
         check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
         endpoint = address
-        return hello
+        // Publish the remote role immediately, even when its queue has not initialized.
+        return hello.put("session", participantSession(id))
     }
 
     private fun selectedCall(command: JSONObject, timeoutMs: Int = 25000): JSONObject {
