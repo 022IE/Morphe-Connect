@@ -32,6 +32,7 @@ import javax.net.ssl.SSLSocket
 
 internal class PlayerHostService : Service() {
     private val player by lazy { LocalPlayer(this) }
+    private val radio by lazy { RadioEngine(this) }
     private val nsd by lazy { getSystemService(NsdManager::class.java) }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
@@ -147,15 +148,43 @@ internal class PlayerHostService : Service() {
             synchronized(player) {
                 when (request.optString("op")) {
                     "VOLUME_ADJUST" -> adjustVolume(request)
+                    "RADIO_STATUS" -> radioResponse(radio.status())
+                    "RADIO_PLAY" -> {
+                        val station = request.getString("station")
+                        radio.validate(station)
+                        pauseNativeMusic()
+                        radioResponse(radio.start(station))
+                    }
+                    "RADIO_PAUSE" -> radioResponse(radio.pause())
+                    "RADIO_STOP" -> radioResponse(radio.stop())
                     "PLAY_ENDPOINT" -> {
                         val raw = request.getString("endpoint")
                         require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
                         require(raw.matches(Regex("[A-Za-z0-9+/]+={0,2}"))) { "Nieprawidłowe polecenie." }
+                        radio.stop()
                         player.call(request)
                     }
-                    "HELLO", "SNAPSHOT" -> player.call(request).put("hostVolume", volumeState())
-                    in playbackOps -> player.call(request)
-                    "PLAY_VIDEO" -> playVideo(request)
+                    "HELLO", "SNAPSHOT" -> {
+                        val radioState = radio.status()
+                        val view = try { player.call(request) } catch (e: Exception) {
+                            if (!radioState.optBoolean("active")) throw e
+                            JSONObject().put("ok", true)
+                        }
+                        if (radioState.optBoolean("active")) view.put("ok", true)
+                        view.put("radio", radioState).put("hostVolume", volumeState())
+                    }
+                    in playbackOps -> {
+                        val op = request.getString("op")
+                        if (op == "PLAY" && (!request.has("playing") || request.optBoolean("playing")) ||
+                            op == "SKIP_NEXT" || op == "SKIP_PREVIOUS") radio.stop()
+                        if (op == "SEEK" && radio.status().optBoolean("active"))
+                            playerError("Radio na żywo nie obsługuje przewijania.")
+                        else player.call(request)
+                    }
+                    "PLAY_VIDEO" -> {
+                        radio.stop()
+                        playVideo(request)
+                    }
                     else -> playerError("Nieobsługiwana operacja.")
                 }
             }
@@ -167,6 +196,34 @@ internal class PlayerHostService : Service() {
             playerError("Morphe nie odpowiada. Sprawdź stan Jam i parowanie.")
         }
         DataOutputStream(socket.outputStream).writeJson(response, MAX_RESPONSE)
+    }
+
+    private fun radioResponse(state: JSONObject): JSONObject = JSONObject()
+        .put("ok", true).put("radio", state).put("stations", radio.catalog())
+        .put("hostVolume", volumeState())
+
+    /** Pause the native player and wait for confirmation before opening the stream. */
+    private fun pauseNativeMusic() {
+        val before = player.call(JSONObject().put("op", "SNAPSHOT"))
+        check(before.optBoolean("ok")) { "Otwórz MYM na odtwarzaczu przed uruchomieniem radia." }
+        val clock = before.optJSONObject("clock")
+        val rows = before.optJSONArray("items")
+        val track = if (rows == null) null else (0 until rows.length())
+            .map(rows::getJSONObject).firstOrNull { it.optBoolean("current") }
+        if (track == null) {
+            check(clock?.optBoolean("playing") != true) { "Nie udało się potwierdzić zatrzymania muzyki." }
+            return
+        }
+        val result = player.call(JSONObject().put("op", "PLAY").put("id", UUID.randomUUID().toString())
+            .put("item", track.getString("id")).put("videoId", track.getString("videoId"))
+            .put("playing", false))
+        check(result.optBoolean("ok")) { result.optString("error", "Nie udało się zatrzymać muzyki.") }
+        repeat(20) {
+            val state = player.call(JSONObject().put("op", "SNAPSHOT")).optJSONObject("clock")
+            if (state?.has("playing") == true && !state.optBoolean("playing")) return
+            Thread.sleep(100)
+        }
+        throw IllegalStateException("MYM nie potwierdził zatrzymania muzyki.")
     }
 
     private fun volumeState(): JSONObject {
@@ -261,6 +318,7 @@ internal class PlayerHostService : Service() {
         runCatching { listener?.close() }
         connections.forEach { runCatching { it.close() } }
         workers.shutdownNow()
+        radio.close()
         player.close()
         if (hostStatus.active) hostStatus = Status()
         super.onDestroy()
