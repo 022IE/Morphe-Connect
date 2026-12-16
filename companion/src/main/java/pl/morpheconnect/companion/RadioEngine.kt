@@ -18,7 +18,10 @@ internal class RadioEngine(private val context: Context) {
     private data class Station(val id: String, val name: String, val url: String)
     private val stations = listOf(
         Station("zet", "Radio ZET", "https://r.dcs.redcdn.pl/sc/o2/Eurozet/live/audio.livx?audio=5"),
-        Station("chillizet", "Chillizet", "https://ch01.cdn.eurozet.pl/chi-net.mp3")
+        Station("chillizet", "Chillizet", "https://ch01.cdn.eurozet.pl/chi-net.mp3"),
+        Station("plus", "Radio Plus", "https://pl02.cdn.eurozet.pl/plu-waw.mp3"),
+        Station("antyradio", "Antyradio", "https://an.cdn.eurozet.pl/ant-waw.mp3"),
+        Station("eska", "Radio ESKA", "https://waw.ic.smcdn.pl/2380-1.mp3")
     )
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
@@ -138,7 +141,16 @@ internal class RadioEngine(private val context: Context) {
                         phase = "paused"
                         error = "Brak zgody systemu na odtwarzanie dźwięku."
                     } else {
+                        p.setVolume(0f, 0f)
                         p.start()
+                        for (step in 1..10) {
+                            main.postDelayed({
+                                if (ticket == generation && media === p && phase == "playing") {
+                                    val gain = step / 10f
+                                    runCatching { p.setVolume(gain, gain) }
+                                }
+                            }, 120L * step)
+                        }
                         phase = "playing"
                         error = ""
                     }
