@@ -241,10 +241,10 @@ index 0000000..de4140e
 +}
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanVolume.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanVolume.java
 new file mode 100644
-index 0000000..fe9730d
+
 --- /dev/null
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanVolume.java
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,238 @@
 +package app.morphe.extension.music.patches.jam;
 +
 +import android.app.Activity;
@@ -253,6 +253,8 @@ index 0000000..fe9730d
 +import android.media.AudioManager;
 +import android.media.VolumeProvider;
 +import android.media.session.MediaSession;
++import android.media.session.MediaController;
++import android.os.SystemClock;
 +import android.os.Bundle;
 +import java.lang.ref.WeakReference;
 +import org.json.JSONObject;
@@ -263,6 +265,11 @@ index 0000000..fe9730d
 +    private static Class<?> musicActivity;
 +    private static WeakReference<Activity> foreground = new WeakReference<>(null);
 +    private static MediaSession session;
++    private static WeakReference<Activity> boundActivity = new WeakReference<>(null);
++    private static MediaController previousController;
++    private static MediaController boundController;
++    private static long lastKeyAt;
++    private static String audioSource = "";
 +    private static VolumeProvider provider;
 +    private static String target = "";
 +    private static int pending;
@@ -275,7 +282,12 @@ index 0000000..fe9730d
 +
 +    static void install(Activity activity) {
 +        musicActivity = activity.getClass();
-+        if (registered) return;
++        // Install is called from MusicActivity.onCreate; seed before the first resume.
++        foreground = new WeakReference<>(activity);
++        if (registered) {
++            JamUI.main.post(JamLanVolume::refresh);
++            return;
++        }
 +        registered = true;
 +        activity.getApplication().registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
 +            @Override public void onActivityResumed(Activity a) {
@@ -293,12 +305,21 @@ index 0000000..fe9730d
 +            @Override public void onActivityStarted(Activity a) {}
 +            @Override public void onActivityStopped(Activity a) {}
 +            @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-+            @Override public void onActivityDestroyed(Activity a) {}
++            @Override public void onActivityDestroyed(Activity a) {
++                if (foreground.get() == a) {
++                    foreground.clear();
++                    refresh();
++                }
++            }
 +        });
++        JamUI.main.post(JamLanVolume::refresh);
 +    }
 +
 +    static void capture(MediaSession s) {
-+        if (s == session) return;
++        if (s == session) {
++            refresh();
++            return;
++        }
 +        restore();
 +        session = s;
 +        refresh();
@@ -311,7 +332,37 @@ index 0000000..fe9730d
 +        return state.optString("id");
 +    }
 +
++    private static void unbindWindow() {
++        Activity a = boundActivity.get();
++        if (a != null && !a.isDestroyed() && boundController != null) {
++            try {
++                MediaController actual = a.getMediaController();
++                if (actual != null && actual.getSessionToken().equals(boundController.getSessionToken()))
++                    a.setMediaController(previousController);
++            } catch (RuntimeException ignored) {}
++        }
++        boundActivity.clear();
++        boundController = null;
++        previousController = null;
++    }
++
++    private static void bindWindow(Activity a) {
++        if (a == null || session == null || a.isDestroyed()) return;
++        MediaController remote = session.getController();
++        MediaController actual = a.getMediaController();
++        if (boundActivity.get() != a || boundController == null ||
++                !boundController.getSessionToken().equals(remote.getSessionToken())) {
++            unbindWindow();
++            previousController = a.getMediaController();
++            boundActivity = new WeakReference<>(a);
++            boundController = remote;
++        }
++        if (actual == null || !actual.getSessionToken().equals(remote.getSessionToken()))
++            a.setMediaController(remote);
++    }
++
 +    private static void restore() {
++        unbindWindow();
 +        if (provider != null && session != null) {
 +            try {
 +                session.setPlaybackToLocal(new AudioAttributes.Builder()
@@ -331,9 +382,22 @@ index 0000000..fe9730d
 +    static void refresh() {
 +        String id = selected();
 +        JSONObject info = JamUI.latest.optJSONObject("hostVolume");
-+        if (session == null || id.isEmpty() || info == null) {
++        if (session == null || id.isEmpty()) {
 +            if (provider != null) restore();
 +            return;
++        }
++        if (provider != null && !id.equals(target)) restore();
++        // Keep the bound route during transient VIEW errors instead of falling back locally.
++        if (info == null) return;
++        JSONObject radio = JamUI.latest.optJSONObject("radio");
++        String source = radio != null && radio.optBoolean("active")
++                ? "radio:" + radio.optString("station") : "music";
++        if (!source.equals(audioSource)) {
++            audioSource = source;
++            pending = 0;
++            scheduled = false;
++            lastKeyAt = 0;
++            JamUI.main.removeCallbacks(flushTask);
 +        }
 +        int min = info.optInt("minimum"), max = info.optInt("maximum", 15);
 +        int current = info.optInt("volume");
@@ -348,7 +412,9 @@ index 0000000..fe9730d
 +            provider = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, max - min, current - min) {
 +                @Override public void onAdjustVolume(int direction) {
 +                    if (direction == AudioManager.ADJUST_RAISE || direction == AudioManager.ADJUST_LOWER)
-+                        JamUI.main.post(() -> enqueue(receiver, direction));
++                        JamUI.main.post(() -> {
++                            if (provider == this) enqueue(receiver, direction);
++                        });
 +                }
 +            };
 +            try {
@@ -362,11 +428,24 @@ index 0000000..fe9730d
 +            volume = current;
 +            provider.setCurrentVolume(current - minimum);
 +        }
++        if (provider != null) {
++            try {
++                // Native player may reset its session after a new track or a paused local player.
++                MediaController.PlaybackInfo playback = session.getController().getPlaybackInfo();
++                if (playback == null || playback.getPlaybackType() != MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE)
++                    session.setPlaybackToRemote(provider);
++                // Explicitly route this foreground Activity's keys to the remote session.
++                bindWindow(foreground.get());
++            } catch (RuntimeException error) {
++                android.util.Log.w("MorpheConnectVolume", "Could not bind volume route", error);
++            }
++        }
 +    }
 +
 +    private static void enqueue(String receiver, int delta) {
 +        if (provider == null || !receiver.equals(selected()) || !receiver.equals(target)) return;
-+        pending = Math.max(-15, Math.min(15, pending + delta));
++        lastKeyAt = SystemClock.elapsedRealtime();
++        pending = Math.max(-3, Math.min(3, pending + delta));
 +        if (!scheduled && !sending) {
 +            scheduled = true;
 +            JamUI.main.postDelayed(flushTask, 65);
@@ -376,6 +455,10 @@ index 0000000..fe9730d
 +    private static void flush() {
 +        Activity a = foreground.get();
 +        if (sending || pending == 0 || provider == null || a == null || !target.equals(selected())) return;
++        if (SystemClock.elapsedRealtime() - lastKeyAt > 600) {
++            pending = 0;
++            return;
++        }
 +        JSONObject request = JamUI.command("VOLUME_ADJUST");
 +        try { request.put("delta", pending).put("player", target); }
 +        catch (org.json.JSONException e) { pending = 0; return; }
@@ -559,11 +642,13 @@ index 14f455a..44e564d 100644
      public static boolean enabled() {
          return ENABLED;
      }
-@@ -213,6 +245,9 @@ public final class JamUI {
+@@ -211,8 +243,11 @@ public final class JamUI {
+     public static void install(Activity a) {
+         if (!ENABLED) return;
++        JamLanVolume.install(a);
          Utils.runOnMainThread(() -> {
              try {
                  application = a.getApplicationContext();
-+                JamLanVolume.install(a);
 +                lanMode = application.getSharedPreferences("jam", 0).getBoolean("lanMode", false);
 +                if (lanMode) JamClock.participation(true);
                  if (!capability(a).isEmpty()) {
