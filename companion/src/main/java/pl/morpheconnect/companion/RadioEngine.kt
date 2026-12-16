@@ -1,0 +1,161 @@
+package pl.morpheconnect.companion
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** All MediaPlayer state belongs to the main looper. LAN callers send station IDs, never URLs. */
+internal class RadioEngine(private val context: Context) {
+    private data class Station(val id: String, val name: String, val url: String)
+    private val stations = listOf(
+        Station("zet", "Radio ZET", "https://r.dcs.redcdn.pl/sc/o2/Eurozet/live/audio.livx?audio=5"),
+        Station("chillizet", "Chillizet", "https://ch01.cdn.eurozet.pl/chi-net.mp3")
+    )
+    private val main = Handler(Looper.getMainLooper())
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+    private var selected: Station? = null
+    private var media: MediaPlayer? = null
+    private var focus: AudioFocusRequest? = null
+    private var generation = 0L
+    private var phase = "idle"
+    private var error = ""
+    private var retries = 0
+    private var closed = false
+
+    private fun <T> onMain(block: () -> T): T {
+        if (Looper.myLooper() == main.looper) return block()
+        val task = FutureTask<T> { block() }
+        main.post(task)
+        try { return task.get(5, TimeUnit.SECONDS) }
+        finally { task.cancel(false) }
+    }
+
+    private fun state() = JSONObject()
+        .put("active", selected != null).put("station", selected?.id ?: "")
+        .put("name", selected?.name ?: "").put("phase", phase)
+        .put("playing", phase == "playing").put("error", error)
+
+    fun status(): JSONObject = onMain { state() }
+    fun catalog(): JSONArray = JSONArray().apply {
+        stations.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
+    }
+
+    fun validate(id: String) {
+        require(stations.any { it.id == id }) { "Nieznana stacja radiowa." }
+    }
+
+    fun start(id: String): JSONObject = onMain {
+        check(!closed) { "Odtwarzacz radia został zatrzymany." }
+        val station = stations.firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("Nieznana stacja radiowa.")
+        if (selected == station && phase in setOf("playing", "connecting", "retrying")) {
+            return@onMain state()
+        }
+        generation++
+        release()
+        selected = station
+        retries = 0
+        error = ""
+        connect(generation)
+        state()
+    }
+
+    fun pause(): JSONObject = onMain {
+        generation++
+        release()
+        phase = if (selected == null) "idle" else "paused"
+        error = ""
+        state()
+    }
+
+    fun stop(): JSONObject = onMain {
+        generation++
+        release()
+        selected = null
+        phase = "idle"
+        error = ""
+        state()
+    }
+
+    fun close() = onMain { closed = true; stop(); Unit }
+
+    private fun release() {
+        val old = media
+        media = null
+        runCatching { old?.release() }
+        val f = focus
+        focus = null
+        if (f != null) runCatching { audio.abandonAudioFocusRequest(f) }
+    }
+
+    private fun failed(ticket: Long, reason: String) {
+        if (closed || ticket != generation || selected == null) return
+        generation++ // Invalidate callbacks and timeout from this MediaPlayer.
+        release()
+        error = reason
+        if (retries++ < 2) {
+            phase = "retrying"
+            val next = generation
+            main.postDelayed({ if (next == generation && !closed) connect(next) }, 3000L * retries)
+        } else phase = "error"
+    }
+
+    private fun connect(ticket: Long) {
+        val station = selected ?: return
+        if (closed || ticket != generation) return
+        phase = "connecting"
+        try {
+            val p = MediaPlayer()
+            media = p
+            p.setAudioAttributes(attrs)
+            p.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
+            p.setOnPreparedListener {
+                if (ticket != generation || media !== p) return@setOnPreparedListener
+                try {
+                    val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attrs)
+                        .setOnAudioFocusChangeListener({ change ->
+                            if (ticket == generation && change < 0) {
+                                // Never automatically resume over another audio source or a call.
+                                pause()
+                            }
+                        }, main).build()
+                    focus = request
+                    if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        generation++
+                        release()
+                        phase = "paused"
+                        error = "Brak zgody systemu na odtwarzanie dźwięku."
+                    } else {
+                        p.start()
+                        phase = "playing"
+                        error = ""
+                    }
+                } catch (_: Exception) { failed(ticket, "Nie można uruchomić strumienia.") }
+            }
+            p.setOnErrorListener { _, _, _ ->
+                failed(ticket, "Przerwano połączenie ze stacją.")
+                true
+            }
+            p.setOnCompletionListener { failed(ticket, "Stacja zakończyła transmisję.") }
+            p.setDataSource(station.url)
+            p.prepareAsync()
+            main.postDelayed({
+                if (ticket == generation && phase == "connecting") failed(ticket, "Stacja nie odpowiedziała.")
+            }, 20000)
+        } catch (_: Exception) {
+            failed(ticket, "Nie można połączyć się ze stacją.")
+        }
+    }
+}
