@@ -1,0 +1,281 @@
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
+new file mode 100644
+--- /dev/null
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
+@@ -0,0 +1,165 @@
++package app.morphe.extension.music.patches.jam;
++
++import android.app.Activity;
++import android.content.Context;
++import android.view.View;
++import app.morphe.extension.shared.Utils;
++import java.util.ArrayList;
++import java.util.List;
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++/** Radio controls in the native MYM picker, backed by the selected LAN host. */
++final class JamRadio {
++    private static String displayed = "";
++    private JamRadio() {}
++
++    static JSONObject state() {
++        return JamUI.lanSelected() ? JamUI.latest.optJSONObject("radio") : null;
++    }
++
++    static boolean active() {
++        JSONObject r = state();
++        return r != null && r.optBoolean("active");
++    }
++
++    static String title() {
++        JSONObject r = state();
++        return r == null ? "" : r.optString("name");
++    }
++
++    static String subtitle() {
++        JSONObject r = state();
++        if (r == null) return "Radio internetowe";
++        switch (r.optString("phase")) {
++            case "playing": return "Radio na żywo";
++            case "connecting": return "Łączenie…";
++            case "retrying": return "Ponowne łączenie…";
++            case "paused": return "Radio · wstrzymano";
++            case "error": return "Radio · błąd połączenia";
++            default: return "Radio internetowe";
++        }
++    }
++
++    static boolean playing() {
++        JSONObject r = state();
++        return r != null && r.optBoolean("playing");
++    }
++
++    static void refresh() {
++        JSONObject r = state();
++        String key = r == null ? "" : r.toString();
++        if (key.equals(displayed)) return;
++        displayed = key;
++        JamPlayerState.refresh();
++        JamPlayback.refresh();
++    }
++
++    static void open(Activity activity) {
++        if (!JamUI.lanSelected()) {
++            Utils.showToastLong("Najpierw wybierz odtwarzacz Wi-Fi w MYM.");
++            return;
++        }
++        JamUI.call(activity, JamUI.command("RADIO_STATUS"), response -> {
++            if (usable(activity) && check(response)) panel(activity, response);
++        });
++    }
++
++    private static void panel(Activity activity, JSONObject response) {
++        JSONObject radio = response.optJSONObject("radio");
++        JSONArray stations = response.optJSONArray("stations");
++        if (stations == null) {
++            Utils.showToastLong("Companion odtwarzacza wymaga aktualizacji.");
++            return;
++        }
++        String selected = radio == null ? "" : radio.optString("station");
++        String phase = radio == null ? "" : radio.optString("phase");
++        List<String> labels = new ArrayList<>();
++        List<Runnable> actions = new ArrayList<>();
++        for (int i = 0; i < stations.length(); i++) {
++            JSONObject station = stations.optJSONObject(i);
++            if (station == null) continue;
++            String id = station.optString("id");
++            String name = station.optString("name");
++            labels.add(name + (selected.equals(id) ? " · " + phaseLabel(phase) : ""));
++            actions.add(() -> request(activity, "RADIO_PLAY", id, true));
++        }
++        if (!selected.isEmpty()) {
++            if ("playing".equals(phase) || "connecting".equals(phase) || "retrying".equals(phase)) {
++                labels.add("Wstrzymaj radio");
++                actions.add(() -> request(activity, "RADIO_PAUSE", "", true));
++            }
++            labels.add("Wyłącz radio / wróć do muzyki");
++            actions.add(() -> request(activity, "RADIO_STOP", "", false));
++        }
++        labels.add("Odśwież");
++        actions.add(() -> open(activity));
++        String title = "Radio internetowe";
++        if (radio != null && !radio.optString("error").isEmpty())
++            title += " · " + radio.optString("error");
++        JamUI.choiceDialog(activity, title, labels.toArray(new String[0]),
++                index -> actions.get(index).run()).show();
++    }
++
++    private static String phaseLabel(String phase) {
++        switch (phase) {
++            case "playing": return "na żywo";
++            case "connecting": return "łączenie";
++            case "retrying": return "ponawianie";
++            case "paused": return "wstrzymano";
++            case "error": return "błąd";
++            default: return "wybrano";
++        }
++    }
++
++    static boolean handleButton(View view) {
++        if (!active()) return false;
++        if (JamPlayback.isPlayPauseButton(view)) {
++            JSONObject radio = state();
++            if (radio == null) return true;
++            String phase = radio.optString("phase");
++            boolean stop = "playing".equals(phase) || "connecting".equals(phase)
++                    || "retrying".equals(phase);
++            request(view.getContext(), stop ? "RADIO_PAUSE" : "RADIO_PLAY",
++                    radio.optString("station"), false);
++            return true;
++        }
++        String name;
++        try { name = view.getResources().getResourceEntryName(view.getId()); }
++        catch (Exception e) { return false; }
++        if (name.equals("player_control_next_button") || name.equals("player_control_previous_button")
++                || name.equals("mini_player_next_button") || name.equals("mini_player_previous_button")) {
++            Activity a = JamUI.activity(view.getContext());
++            if (a != null && usable(a)) open(a);
++            return true;
++        }
++        return false;
++    }
++
++    private static void request(Context context, String op, String station, boolean reopen) {
++        JSONObject request = JamUI.command(op);
++        try {
++            if ("RADIO_PLAY".equals(op)) request.put("station", station);
++        } catch (Exception e) {
++            Utils.showToastLong("Nieprawidłowa stacja.");
++            return;
++        }
++        JamUI.call(context, request, response -> {
++            if (!check(response)) return;
++            JSONObject radio = response.optJSONObject("radio");
++            if (radio != null && "error".equals(radio.optString("phase")))
++                Utils.showToastLong(radio.optString("error"));
++            if (reopen) {
++                Activity a = JamUI.activity(context);
++                if (a != null && usable(a)) panel(a, response);
++            }
++        });
++    }
++
++    private static boolean usable(Activity a) { return !a.isFinishing() && !a.isDestroyed(); }
++    private static boolean check(JSONObject response) {
++        if (response.optBoolean("ok")) return true;
++        Utils.showToastLong(response.optString("error", "Radio nie odpowiada."));
++        return false;
++    }
++}
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
+@@ -33,7 +33,8 @@
+                     labels.add(selected.equals(row.optString("id")) ? name + " (aktywny)" : name);
+                 }
+             }
+-            labels.add("Odśwież listę");
++            labels.add("Radio internetowe");
++            labels.add("Odśwież listę");
+             JamUI.choiceDialog(activity, "Wybierz odtwarzacz", labels.toArray(new String[0]), index -> {
+                 if (index == 0) {
+                     JamUI.call(activity, JamUI.command("LAN_LOCAL"), result -> {
+@@ -42,9 +43,11 @@
+                             else JamUI.open(activity);
+                         }
+                     });
+-                } else if (index == labels.size() - 1) {
+-                    choose(activity, direct);
+-                } else {
++                } else if (index == labels.size() - 1) {
++                    choose(activity, direct);
++                } else if (index == labels.size() - 2) {
++                    JamRadio.open(activity);
++                } else {
+                     JSONObject player = players.optJSONObject(index - 1);
+                     if (player.optBoolean("paired")) connect(activity, player, "", direct);
+                     else enterCode(activity, player, direct);
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+@@ -117,8 +117,9 @@
+         }
+         JamLanVolume.refresh();
+         JamClock.accept(value);
+-        JamMirror.accept(application, value);
+-        notifyState();
++        JamMirror.accept(application, value);
++        JamRadio.refresh();
++        notifyState();
+     }
+ 
+     static void notifyState() {
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamMetadata.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamMetadata.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamMetadata.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamMetadata.java
+@@ -64,8 +64,9 @@
+         view.setText(value(label));
+     }
+ 
+-    private static CharSequence value(Label label) {
+-        if (JamMirror.active()) {
++    private static CharSequence value(Label label) {
++        if (JamRadio.active()) return label.title ? JamRadio.title() : JamRadio.subtitle();
++        if (JamMirror.active()) {
+             String remote = label.title
+                 ? JamMirror.title()
+                 : JamMirror.artist();
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+@@ -205,8 +205,9 @@
+         }
+     }
+ 
+-    private static boolean playButtonSafely(View view) {
+-        if (!participant()) return false;
++    private static boolean playButtonSafely(View view) {
++        if (!participant()) return false;
++        if (JamRadio.handleButton(view)) return true;
+         String name = buttonName(view);
+         if (
+                 "player_control_next_button".equals(name) ||
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+@@ -360,9 +360,10 @@
+         );
+     }
+ 
+-    static Boolean hostPlaying() {
+-        return sample == null ? null : sample.optBoolean("playing");
+-    }
++    static Boolean hostPlaying() {
++        if (JamRadio.active()) return JamRadio.playing();
++        return sample == null ? null : sample.optBoolean("playing");
++    }
+ 
+     static boolean canControlHostPlayback() {
+         return sample != null && sample.optBoolean("playbackControl");
+@@ -461,8 +462,9 @@
+     }
+ 
+     @SuppressWarnings("unused")
+-    public static boolean offerSeek(long target) {
+-        if (!JamMirror.active()) return false;
++    public static boolean offerSeek(long target) {
++        if (JamRadio.active()) return true;
++        if (!JamMirror.active()) return false;
+         if (sample == null) return true;
+         long duration = sample.optLong("duration");
+         if (duration <= 0) return true;
+diff --git a/gradle.properties b/gradle.properties
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -5,4 +5,4 @@
+ kotlin.code.style = official
+ # Extensions are Java only. Prevents adding the Kotlin stdlib.
+ kotlin.stdlib.default.dependency = false
+-version = 2.5.2
++version = 2.5.3
