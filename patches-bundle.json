@@ -1,8 +1,8 @@
 {
-  "name": "Morphe Connect 0.7",
-  "created_at": "2026-12-16T20:15:00",
-  "description": "Experimental 0.7: Wi-Fi volume keys and direct Cast player picker. Companion 0.7 required.",
-  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.7/patches-2.5.1.mpp",
-  "version": "2.5.1",
+  "name": "Morphe Connect 0.8",
+  "created_at": "2026-12-16T20:35:00",
+  "description": "Experimental 0.8: native MediaSession remote volume. Companion 0.8 required.",
+  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.8/patches-2.5.2.mpp",
+  "version": "2.5.2",
   "public_key": "ryZyFgryNVPjir7Y7XQAqzNWEHVSpEKa4SOHJh5Ywnc="
 }
