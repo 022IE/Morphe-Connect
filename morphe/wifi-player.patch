@@ -1,9 +1,3 @@
-warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPanel.java', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java', LF will be replaced by CRLF the next time Git touches it
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
 index f44df6f..12cb5f4 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
@@ -377,6 +371,21 @@ index 14f455a..e23926d 100644
                          ) stateEpoch.incrementAndGet();
                          if ("JOIN".equals(operation)) joining = false;
                          if (response.has("session")) publish(response);
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java
+index 00ad28b..bea9fae 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java
+@@ -52,6 +52,9 @@ public final class NativeQueueList extends AbstractList<Object> {
+     // applying an optimistic edit. That native list notifies its own listeners;
+     // this backing list must not send a second notification for the same update.
+     @SuppressWarnings("EmptyMethod")
+-    public void addListener() {}
++    public void addListener(Object listener) {}
++
++    @SuppressWarnings("EmptyMethod")
++    public void removeListener(Object listener) {}
+ 
+ }
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
 index 865ac92..7c7d109 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
