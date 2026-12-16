@@ -1,0 +1,195 @@
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
+new file mode 100644
+index 0000000..fff232f
+--- /dev/null
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
+@@ -0,0 +1,167 @@
++package app.morphe.extension.music.patches.jam;
++
++import android.app.Activity;
++import android.widget.EditText;
++import app.morphe.extension.shared.Utils;
++import app.morphe.extension.shared.ui.CustomDialog;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.UUID;
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++/** Wi-Fi player selection and controls in the Morphe Jam panel. */
++final class JamLanPlayer {
++    private JamLanPlayer() {}
++
++    static void choose(Activity activity) {
++        JamUI.call(activity, JamUI.command("LAN_LIST"), response -> {
++            if (!usable(activity) || !check(response)) return;
++            JSONArray players = response.optJSONArray("players");
++            String selected = response.optString("selected");
++            List<String> labels = new ArrayList<>();
++            labels.add(selected.isEmpty() ? "Ten telefon (aktywny)" : "Ten telefon");
++            if (players != null) {
++                for (int i = 0; i < players.length(); i++) {
++                    JSONObject row = players.optJSONObject(i);
++                    String name = row.optString("name");
++                    labels.add(selected.equals(row.optString("id")) ? name + " (aktywny)" : name);
++                }
++            }
++            labels.add("Odśwież listę");
++            JamUI.choiceDialog(activity, "Wybierz odtwarzacz", labels.toArray(new String[0]), index -> {
++                if (index == 0) {
++                    JamUI.call(activity, JamUI.command("LAN_LOCAL"), result -> {
++                        if (usable(activity) && check(result)) JamUI.open(activity);
++                    });
++                } else if (index == labels.size() - 1) {
++                    choose(activity);
++                } else {
++                    JSONObject player = players.optJSONObject(index - 1);
++                    if (player.optBoolean("paired")) connect(activity, player, "");
++                    else enterCode(activity, player);
++                }
++            }).show();
++        });
++    }
++
++    private static void enterCode(Activity activity, JSONObject player) {
++        EditText code = CustomDialog.createEditText(activity);
++        code.setSingleLine(true);
++        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
++                android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
++        code.setHint("Kod z Companiona odtwarzacza");
++        CustomDialog dialog = JamUI.createDialog(activity, player.optString("name"), null, code, "Anuluj");
++        JamUI.addDialogButton(dialog, "Połącz", true, () ->
++                connect(activity, player, code.getText().toString().trim()));
++        dialog.getDialog().show();
++    }
++
++    private static void connect(Activity activity, JSONObject player, String code) {
++        JSONObject request = JamUI.command("LAN_SELECT");
++        put(request, "player", player.optString("id"));
++        put(request, "code", code);
++        JamUI.call(activity, request, response -> {
++            if (!usable(activity)) return;
++            if (check(response)) snapshot(activity, player.optString("name"));
++            else if (code.isEmpty()) enterCode(activity, player);
++        });
++    }
++
++    private static void snapshot(Activity activity, String player) {
++        JamUI.call(activity, JamUI.command("LAN_SNAPSHOT"), response -> {
++            if (!usable(activity)) return;
++            check(response);
++            controls(activity, player, response);
++        });
++    }
++
++    private static void controls(Activity activity, String player, JSONObject snapshot) {
++        JSONObject current = null;
++        JSONArray items = snapshot.optJSONArray("items");
++        if (items != null) {
++            for (int i = 0; i < items.length(); i++) {
++                JSONObject item = items.optJSONObject(i);
++                if (item != null && item.optBoolean("current")) {
++                    current = item;
++                    break;
++                }
++            }
++        }
++        JSONObject track = current;
++        JSONObject clock = snapshot.optJSONObject("clock");
++        if (!snapshot.optBoolean("ok") || track == null) {
++            String title = snapshot.optString("error", "Kolejka odtwarzacza jest pusta");
++            JamUI.choiceDialog(activity, title, new String[] {"Odśwież", "Zmień odtwarzacz"},
++                    index -> {
++                        if (index == 0) snapshot(activity, player);
++                        else choose(activity);
++                    }).show();
++            return;
++        }
++        List<String> labels = new ArrayList<>();
++        List<Runnable> actions = new ArrayList<>();
++        if (clock != null && clock.has("playing")) {
++            boolean playing = clock.optBoolean("playing");
++            labels.add(playing ? "Wstrzymaj" : "Odtwórz");
++            actions.add(() -> {
++                JSONObject command = command("PLAY");
++                put(command, "item", track.optString("id"));
++                put(command, "videoId", track.optString("videoId"));
++                put(command, "playing", !playing);
++                control(activity, player, command);
++            });
++        }
++        labels.add("Poprzedni utwór");
++        actions.add(() -> control(activity, player, command("SKIP_PREVIOUS")));
++        labels.add("Następny utwór");
++        actions.add(() -> control(activity, player, command("SKIP_NEXT")));
++        labels.add("Odśwież");
++        actions.add(() -> snapshot(activity, player));
++        labels.add("Zmień odtwarzacz");
++        actions.add(() -> choose(activity));
++        JamUI.choiceDialog(activity, player + " · " + track.optString("title"),
++                labels.toArray(new String[0]), index -> actions.get(index).run()).show();
++    }
++
++    private static void control(Activity activity, String player, JSONObject command) {
++        JSONObject request = JamUI.command("LAN_CONTROL");
++        put(request, "command", command);
++        JamUI.call(activity, request, response -> {
++            if (!usable(activity)) return;
++            check(response);
++            if (response.optBoolean("ok")) {
++                // Transport may acknowledge before the native clock has published its new state.
++                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
++                    if (usable(activity)) snapshot(activity, player);
++                }, 400);
++            } else controls(activity, player, response);
++        });
++    }
++
++    private static JSONObject command(String operation) {
++        JSONObject request = new JSONObject();
++        put(request, "op", operation);
++        put(request, "id", UUID.randomUUID().toString());
++        return request;
++    }
++
++    private static void put(JSONObject json, String key, Object value) {
++        try {
++            json.put(key, value);
++        } catch (JSONException e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    private static boolean usable(Activity activity) {
++        return !activity.isFinishing() && !activity.isDestroyed();
++    }
++
++    private static boolean check(JSONObject result) {
++        if (result.optBoolean("ok")) return true;
++        Utils.showToastLong(result.optString("error", "Odtwarzacz Wi-Fi nie odpowiada."));
++        return false;
++    }
++}
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPanel.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPanel.java
+index fc7ee08..93e4da5 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPanel.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPanel.java
+@@ -223,6 +223,17 @@ final class JamPanel {
+             } else {
+                 boolean paired = state != null && state.optBoolean("paired");
+                 if (paired) {
++                    button(
++                            activity,
++                        actions,
++                        "Odtwarzacz Wi-Fi",
++                        false,
++                        !busy,
++                        () -> {
++                            dialog.dismiss();
++                            JamLanPlayer.choose(activity);
++                        }
++                    );
+                     button(
+                             activity,
+                         actions,
