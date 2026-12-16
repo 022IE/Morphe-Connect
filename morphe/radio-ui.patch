@@ -278,4 +278,4 @@ diff --git a/gradle.properties b/gradle.properties
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.2
-+version = 2.5.3
++version = 2.5.4
