@@ -10,8 +10,17 @@ import javax.net.ssl.SSLSocket
 import org.json.JSONArray
 import org.json.JSONObject
 
+private val Context.playerPreferences
+    get() = getSharedPreferences("lan_client", Context.MODE_PRIVATE)
+
+private fun PlayerCode.preferenceKey() = "code.$playerId"
+
+internal fun Context.savePlayerCode(code: PlayerCode) {
+    check(playerPreferences.edit().putString(code.preferenceKey(), code.toString()).commit())
+}
+
 internal class RemotePlayer(private val context: Context) {
-    private val prefs = context.getSharedPreferences("lan_client", Context.MODE_PRIVATE)
+    private val prefs = context.playerPreferences
     private val discovery = PlayerDiscovery(context)
     private var players = emptyMap<String, PlayerDiscovery.Player>()
     private var endpoint: NsdServiceInfo? = null
@@ -58,7 +67,7 @@ internal class RemotePlayer(private val context: Context) {
         val address = resolve(id, usePreviousScan = true)
         val hello = exchange(address, code, JSONObject().put("op", "HELLO"))
         if (!hello.optBoolean("ok")) return hello
-        check(prefs.edit().putString("code.$id", code.toString()).putString("selected", id).commit())
+        check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
         endpoint = address
         return hello
     }

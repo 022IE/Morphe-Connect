@@ -1,21 +1,28 @@
 package pl.morpheconnect.companion
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.ComponentActivity
+import com.google.zxing.BarcodeFormat
+import com.journeyapps.barcodescanner.BarcodeEncoder
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private var bridge: BridgeClient? = null
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var playerStatus: TextView
     private lateinit var code: TextView
+    private lateinit var qr: ImageView
+    private lateinit var scanStatus: TextView
     private lateinit var start: Button
     private lateinit var stop: Button
     private lateinit var reveal: Button
@@ -28,6 +35,19 @@ class MainActivity : Activity() {
             showStatus()
             handler.postDelayed(this, 750)
         }
+    }
+
+    private val scanPlayer = registerForActivityResult(ScanContract()) { result ->
+        val text = result.contents ?: return@registerForActivityResult
+        scanStatus.text = try {
+            savePlayerCode(PlayerCode.parse(text))
+            "Kod zapisany. W Morphe otwórz Sterowanie Jam → Odtwarzacz Wi-Fi i wybierz odtwarzacz."
+        } catch (_: IllegalArgumentException) {
+            "To nie jest kod Morphe Connect. Zeskanuj QR wyświetlony przez odtwarzacz."
+        } catch (_: IllegalStateException) {
+            "Nie udało się zapisać kodu. Zeskanuj go ponownie."
+        }
+        scanStatus.visibility = View.VISIBLE
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,7 +90,27 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             visibility = View.GONE
         }
-        listOf(pairingStatus, playerStatus, start, stop, reveal, code).forEach { content.addView(it) }
+        qr = ImageView(this).apply {
+            contentDescription = "Kod QR parowania odtwarzacza Wi-Fi"
+            adjustViewBounds = true
+            visibility = View.GONE
+        }
+        val scan = Button(this).apply {
+            text = "Zeskanuj kod QR odtwarzacza"
+            setOnClickListener {
+                scanPlayer.launch(ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                    setPrompt("Zeskanuj kod QR z Companiona na odtwarzaczu")
+                    setBeepEnabled(false)
+                })
+            }
+        }
+        scanStatus = TextView(this).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, reveal, qr, code)
+            .forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 
         if (paired) {
@@ -94,7 +134,13 @@ class MainActivity : Activity() {
         reveal.text = if (codeVisible) "Ukryj kod parowania Wi-Fi" else "Pokaż kod parowania Wi-Fi"
         val visibleCode = state.code?.takeIf { codeVisible }
         code.visibility = if (visibleCode != null) View.VISIBLE else View.GONE
-        if (code.text.toString() != visibleCode.orEmpty()) code.text = visibleCode.orEmpty()
+        if (code.text.toString() == visibleCode.orEmpty()) return
+        code.text = visibleCode.orEmpty()
+        qr.visibility = code.visibility
+        val size = (300 * resources.displayMetrics.density).toInt()
+        qr.setImageBitmap(visibleCode?.let {
+            BarcodeEncoder().encodeBitmap(it, BarcodeFormat.QR_CODE, size, size)
+        })
     }
 
     override fun onStart() {
