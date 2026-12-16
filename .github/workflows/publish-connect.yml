@@ -1,0 +1,26 @@
+name: Publish Morphe Connect bundle
+on:
+  push:
+    tags:
+      - 'connect-v0.6.1'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch verified native bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: morphe-native-connect
+          run-id: 49853420068
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Verify and publish bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo 'fa8a6af7283a2643c938e94b28c9f186943f5c8e9bd96b841a2c3a961f6c6b08  dist/patches-2.5.0.mpp' | sha256sum -c -
+          gh release create "${GITHUB_REF_NAME}" dist/patches-2.5.0.mpp --repo "$GITHUB_REPOSITORY" --verify-tag --title 'Morphe Connect 0.6.1' --notes 'Experimental native Wi-Fi control. Fixes NativeQueueList listener ABI. Companion 0.6 required. Device playback testing pending.'
