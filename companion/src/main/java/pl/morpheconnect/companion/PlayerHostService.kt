@@ -204,24 +204,33 @@ internal class PlayerHostService : Service() {
 
     /** Pause the native player and wait for confirmation before opening the stream. */
     private fun pauseNativeMusic() {
-        val before = player.call(JSONObject().put("op", "SNAPSHOT"))
-        check(before.optBoolean("ok")) { "Otwórz MYM na odtwarzaczu przed uruchomieniem radia." }
-        val clock = before.optJSONObject("clock")
-        val rows = before.optJSONArray("items")
-        val track = if (rows == null) null else (0 until rows.length())
-            .map(rows::getJSONObject).firstOrNull { it.optBoolean("current") }
-        if (track == null) {
-            check(clock?.optBoolean("playing") != true) { "Nie udało się potwierdzić zatrzymania muzyki." }
-            return
-        }
-        val result = player.call(JSONObject().put("op", "PLAY").put("id", UUID.randomUUID().toString())
-            .put("item", track.getString("id")).put("videoId", track.getString("videoId"))
-            .put("playing", false))
-        check(result.optBoolean("ok")) { result.optString("error", "Nie udało się zatrzymać muzyki.") }
-        repeat(20) {
-            val state = player.call(JSONObject().put("op", "SNAPSHOT")).optJSONObject("clock")
-            if (state?.has("playing") == true && !state.optBoolean("playing")) return
-            Thread.sleep(100)
+        // The native queue can change between SNAPSHOT and PLAY. Only retry
+        // a rejected stale-track pause against a fresh snapshot; never resume music.
+        repeat(3) {
+            val before = player.call(JSONObject().put("op", "SNAPSHOT"))
+            check(before.optBoolean("ok")) { "Otwórz MYM na odtwarzaczu przed uruchomieniem radia." }
+            val clock = before.optJSONObject("clock")
+            if (clock?.has("playing") == true && !clock.optBoolean("playing")) return
+            val rows = before.optJSONArray("items")
+            val track = if (rows == null) null else (0 until rows.length())
+                .map(rows::getJSONObject).firstOrNull { it.optBoolean("current") }
+            if (track == null) {
+                check(clock?.optBoolean("playing") != true) { "Nie udało się potwierdzić zatrzymania muzyki." }
+                return
+            }
+            val result = player.call(JSONObject().put("op", "PLAY").put("id", UUID.randomUUID().toString())
+                .put("item", track.getString("id")).put("videoId", track.getString("videoId"))
+                .put("playing", false))
+            if (!result.optBoolean("ok")) {
+                val reason = result.optString("error", "Nie udało się zatrzymać muzyki.")
+                if (reason.contains("Host track changed", ignoreCase = true)) return@repeat
+                throw IllegalStateException(reason)
+            }
+            repeat(8) {
+                val state = player.call(JSONObject().put("op", "SNAPSHOT")).optJSONObject("clock")
+                if (state?.has("playing") == true && !state.optBoolean("playing")) return
+                Thread.sleep(80)
+            }
         }
         throw IllegalStateException("MYM nie potwierdził zatrzymania muzyki.")
     }
