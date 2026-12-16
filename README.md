@@ -49,3 +49,17 @@ cd upstream
 The optional Binder transport diagnostic explicitly changes playback. Invoke
 `pl.morpheconnect.companion/.BridgeTest` with `--ez test_controls true` from ADB after authorizing a
 playback test. Android restricts that entry point to callers with the `DUMP` permission.
+
+### Native Connect 0.6 (experimental)
+Select the Wi-Fi host once in the existing Jam panel, then tap a track or playlist
+in the normal Morphe Music UI. The controller forwards the native watch,
+watch-playlist or alternate-watch protobuf to the authenticated Note 4 bridge.
+The host invokes its local native router instead of adding a track to an existing queue.
+The controller uses the existing Jam participant mirror and clock. A selected host
+remains selected if the network fails; explicitly return to this phone to resume
+local playback. The host must have initialized the native router in Morphe.
+Private playlists or account-specific recommendations may not be identical between
+accounts. Host dispatch acknowledgement is not proof of actual playback.
+Both the controller and host require the updated Morphe patch and Companion 0.6.
+A portable JVM test verifies exact endpoint context and input validation; real
+device and multi-controller playback still require end-to-end testing.

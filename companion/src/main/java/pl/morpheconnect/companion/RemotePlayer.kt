@@ -51,6 +51,7 @@ internal class RemotePlayer(private val context: Context) {
 
     private fun participantSession(id: String) = JSONObject()
         .put("role", "Participant").put("paired", true).put("lan", true)
+        .put("transport", "LAN")
         .put("allowGuestEdits", true).put("id", id)
 
     private fun view(): JSONObject {

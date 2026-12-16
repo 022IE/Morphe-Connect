@@ -24,7 +24,7 @@ class JamService: Service() {
  android.util.Log.i("ConnectCompanion","Authenticated operation: "+op.take(40))
  val result = when (op) {
      "HELLO" -> JSONObject().put("ok", true)
-     "VIEW", "END", "PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS", "ADD", "PLAY_NEXT", "PLAY_ENDPOINT",
+     "VIEW", "END", "PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS", "ADD", "PLAY_NEXT", "REMOVE", "MOVE", "PLAY_ENDPOINT",
      "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL" -> try {
          remote.call(request)
      } catch (e: IllegalArgumentException) {

@@ -1,3 +1,44 @@
+warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPanel.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java', LF will be replaced by CRLF the next time Git touches it
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+index f44df6f..12cb5f4 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+@@ -48,7 +48,7 @@ public final class JamBridgeService extends Service {
+                     capability
+             );
+             if (
+-                    request == null || request.length() > 32768
++                    request == null || request.length() > 100 * 1024
+             ) throw new IllegalArgumentException("Request size");
+             synchronized (LOCK) {
+                 try {
+@@ -220,6 +220,7 @@ public final class JamBridgeService extends Service {
+         if (
+                 !Arrays.asList(
+                         "ADD",
++                        "PLAY_ENDPOINT",
+                         "PLAY_NEXT",
+                         "REMOVE",
+                         "MOVE",
+@@ -244,6 +245,13 @@ public final class JamBridgeService extends Service {
+         JSONObject result;
+         try {
+             switch (op) {
++                case "PLAY_ENDPOINT" -> {
++                    String encoded = r.getString("endpoint");
++                    if (encoded.length() > 87384) throw new IllegalArgumentException("Endpoint size");
++                    byte[] endpoint = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP);
++                    JamPlayback.playEndpoint(endpoint);
++                    result = new JSONObject().put("ok", true).put("dispatched", true);
++                }
+                 case "SKIP_NEXT", "SKIP_PREVIOUS" -> {
+                     snapshot(); // Validate the host's local queue before controlling playback.
+ 
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
 new file mode 100644
 index 0000000..fff232f
@@ -193,168 +234,25 @@ index fc7ee08..93e4da5 100644
                      button(
                              activity,
                          actions,
-diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
---- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
-+++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
-@@ -60,6 +60,15 @@
-         }
-     }
- 
-+    /** Preserve the complete watch endpoint, excluding unrelated outer navigation fields. */
-+    public static byte[] forwardWatch(byte[] data) {
-+        if (watchVideo(data) == null) throw new IllegalArgumentException("Invalid watch endpoint");
-+        byte[] watch = field(data, WATCH_ENDPOINT_FIELD);
-+        ByteArrayOutputStream endpoint = new ByteArrayOutputStream();
-+        bytes(endpoint, WATCH_ENDPOINT_FIELD, watch);
-+        return endpoint.toByteArray();
-+    }
-+
-     public static boolean isPlayback(byte[] data) {
-         try {
-             return (
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+index 5b002f2..3de8fd2 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
-@@ -125,141 +125,179 @@
+@@ -110,7 +110,8 @@ public final class JamPlayback {
+                     () -> "Could not inspect Jam playback command",
+                     error
+             );
+-            if (participant() && QueueCommand.isPlayback(bytes)) {
++            if (participant() && (QueueCommand.isPlayback(bytes) ||
++                    (JamUI.lanSelected() && QueueCommand.isLanPlayback(bytes)))) {
+                 JamUI.unsupported();
+                 return true;
+             }
+@@ -125,6 +126,19 @@ public final class JamPlayback {
              byte[] bytes
      ) {
          capture(owner);
--        String video = QueueCommand.watchVideo(bytes);
--        if (!participant()) return false;
--        if (video == null) {
--            if (QueueCommand.isPlayback(bytes)) {
--                JamUI.unsupported();
--                return true;
--            }
--            return false;
--        }
--        Utils.runOnMainThread(() ->
--                choices(
--                        video,
--                        null,
--                        () -> owner.patch_jamDispatch(endpoint, map),
--                        false
--                )
--        );
--        return true;
--    }
--
--    @SuppressWarnings("unused")
--    public static boolean queueTap(Object item) {
--        if (!participant()) return false;
--        if (JamMirror.selection(item) < 0) {
--            Utils.runOnMainThread(() -> {
--                Activity activity = JamUI.activity(null);
--                if (activity != null) Utils.showToastLong(
--                        str("morphe_music_jam_waiting_host_queue")
--                );
--            });
--            return true;
--        }
--        try {
--            YouTubeMusicBridge.QueueAccess a = YouTubeMusicBridge.access();
--            String video = a.patch_jamVideoId(item),
--                    id = Long.toString(a.patch_jamItemId(item));
--            Utils.runOnMainThread(() ->
--                    choices(video, id, () -> local(video), true)
--            );
--            return true;
--        } catch (Exception e) {
--            Logger.printInfo(() -> "Could not open Jam queue choice", e);
--            return true;
--        }
--    }
--
--    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
--    public static boolean playButton(View view) {
--        try {
--            return playButtonSafely(view);
--        } catch (Exception error) {
--            Logger.printInfo(
--                    () -> "Could not handle Jam player control",
--                    error
--            );
--            // A failed remote command must not fall through to the participant's audio player.
--            return participant();
--        }
--    }
--
--    private static boolean playButtonSafely(View view) {
--        if (!participant()) return false;
--        String name = buttonName(view);
--        if (
--                "player_control_next_button".equals(name) ||
--                        "player_control_previous_button".equals(name) ||
--                        "mini_player_next_button".equals(name) ||
--                        "mini_player_previous_button".equals(name)
--        ) {
--            String operation = name.endsWith("next_button")
--                    ? "SKIP_NEXT"
--                    : "SKIP_PREVIOUS";
--            JamUI.edit(view.getContext(), JamUI.command(operation));
--            return true;
--        }
--        if (!isPlayPauseButton(view)) return false;
--        Boolean playing = JamClock.hostPlaying();
--        if (playing == null) {
--            Utils.showToastLong(str("morphe_music_jam_waiting_host_queue"));
--            return true;
--        }
--        if (!JamClock.canControlHostPlayback()) {
--            Utils.showToastLong(str("morphe_music_jam_update_host_controls"));
--            return true;
--        }
--        try {
--            Object item = JamMirror.now();
--            if (item == null) {
--                Utils.showToastLong(str("morphe_music_jam_waiting_host_queue"));
--                return true;
--            }
--            YouTubeMusicBridge.QueueAccess access = YouTubeMusicBridge.access();
--            // PLAY retains queue selection semantics unless an explicit desired state is supplied.
--            // The existing Companion forwards these fields unchanged.
--            JSONObject command = JamUI.command("PLAY")
--                    .put("videoId", access.patch_jamVideoId(item))
--                    .put("item", Long.toString(access.patch_jamItemId(item)))
--                    .put("playing", !playing);
--            JamUI.edit(view.getContext(), command);
--        } catch (Exception error) {
--            Logger.printInfo(() -> "Could not send Jam playback state", error);
--            Utils.showToastLong(str("morphe_music_jam_waiting_host_queue"));
--        }
--        return true;
--    }
--
--    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
--    static boolean isPlayPauseButton(View view) {
--        String name = buttonName(view);
--        return (
--                "player_control_play_pause_replay_button".equals(name) ||
--                        "mini_player_play_pause_replay_button".equals(name)
--        );
--    }
--
--    private static String buttonName(View view) {
--        if (view == null) return "";
--        try {
--            return view.getResources().getResourceEntryName(view.getId());
--        } catch (Resources.NotFoundException ignored) {
--            // Some native controls have IDs without a resource entry name.
--        }
--        return "";
--    }
--
--    private static Router hostRouter() {
--        Router value = router.get();
--        if (value != null) return value;
--        for (NowUi view : new ArrayList<>(views))
--            if (view instanceof Router) {
--                value = (Router) view;
--                capture(value);
--                return value;
--            }
--        return null;
-+        if (JamUI.lanSelected() && QueueCommand.isPlayback(bytes)) {
++        if (JamUI.lanSelected() && QueueCommand.isLanPlayback(bytes)) {
 +            try {
 +                byte[] endpointBytes = QueueCommand.forwardWatch(bytes);
 +                JSONObject request = JamUI.command("PLAY_ENDPOINT").put("endpoint",
@@ -367,149 +265,26 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/j
 +            }
 +            return true;
 +        }
-+        String video = QueueCommand.watchVideo(bytes);
-+        if (!participant()) return false;
-+        if (video == null) {
-+            if (QueueCommand.isPlayback(bytes)) {
-+                JamUI.unsupported();
-+                return true;
-+            }
-+            return false;
-+        }
-+        Utils.runOnMainThread(() ->
-+                choices(
-+                        video,
-+                        null,
-+                        () -> owner.patch_jamDispatch(endpoint, map),
-+                        false
-+                )
-+        );
-+        return true;
-+    }
-+
-+    @SuppressWarnings("unused")
-+    public static boolean queueTap(Object item) {
-+        if (!participant()) return false;
-+        if (JamMirror.selection(item) < 0) {
-+            Utils.runOnMainThread(() -> {
-+                Activity activity = JamUI.activity(null);
-+                if (activity != null) Utils.showToastLong(
-+                        str("morphe_music_jam_waiting_host_queue")
-+                );
-+            });
-+            return true;
-+        }
-+        try {
-+            YouTubeMusicBridge.QueueAccess a = YouTubeMusicBridge.access();
-+            String video = a.patch_jamVideoId(item),
-+                    id = Long.toString(a.patch_jamItemId(item));
+         String video = QueueCommand.watchVideo(bytes);
+         if (!participant()) return false;
+         if (video == null) {
+@@ -161,6 +175,12 @@ public final class JamPlayback {
+             YouTubeMusicBridge.QueueAccess a = YouTubeMusicBridge.access();
+             String video = a.patch_jamVideoId(item),
+                     id = Long.toString(a.patch_jamItemId(item));
 +            if (JamUI.lanSelected()) {
 +                Activity activity = JamUI.activity(null);
 +                if (activity != null) JamUI.edit(activity,
 +                        JamUI.command("PLAY").put("videoId", video).put("item", id));
 +                return true;
 +            }
-+            Utils.runOnMainThread(() ->
-+                    choices(video, id, () -> local(video), true)
-+            );
-+            return true;
-+        } catch (Exception e) {
-+            Logger.printInfo(() -> "Could not open Jam queue choice", e);
-+            return true;
-+        }
-+    }
-+
-+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
-+    public static boolean playButton(View view) {
-+        try {
-+            return playButtonSafely(view);
-+        } catch (Exception error) {
-+            Logger.printInfo(
-+                    () -> "Could not handle Jam player control",
-+                    error
-+            );
-+            // A failed remote command must not fall through to the participant's audio player.
-+            return participant();
-+        }
-+    }
-+
-+    private static boolean playButtonSafely(View view) {
-+        if (!participant()) return false;
-+        String name = buttonName(view);
-+        if (
-+                "player_control_next_button".equals(name) ||
-+                        "player_control_previous_button".equals(name) ||
-+                        "mini_player_next_button".equals(name) ||
-+                        "mini_player_previous_button".equals(name)
-+        ) {
-+            String operation = name.endsWith("next_button")
-+                    ? "SKIP_NEXT"
-+                    : "SKIP_PREVIOUS";
-+            JamUI.edit(view.getContext(), JamUI.command(operation));
-+            return true;
-+        }
-+        if (!isPlayPauseButton(view)) return false;
-+        Boolean playing = JamClock.hostPlaying();
-+        if (playing == null) {
-+            Utils.showToastLong(str("morphe_music_jam_waiting_host_queue"));
-+            return true;
-+        }
-+        if (!JamClock.canControlHostPlayback()) {
-+            Utils.showToastLong(str("morphe_music_jam_update_host_controls"));
-+            return true;
-+        }
-+        try {
-+            Object item = JamMirror.now();
-+            if (item == null) {
-+                Utils.showToastLong(str("morphe_music_jam_waiting_host_queue"));
-+                return true;
-+            }
-+            YouTubeMusicBridge.QueueAccess access = YouTubeMusicBridge.access();
-+            // PLAY retains queue selection semantics unless an explicit desired state is supplied.
-+            // The existing Companion forwards these fields unchanged.
-+            JSONObject command = JamUI.command("PLAY")
-+                    .put("videoId", access.patch_jamVideoId(item))
-+                    .put("item", Long.toString(access.patch_jamItemId(item)))
-+                    .put("playing", !playing);
-+            JamUI.edit(view.getContext(), command);
-+        } catch (Exception error) {
-+            Logger.printInfo(() -> "Could not send Jam playback state", error);
-+            Utils.showToastLong(str("morphe_music_jam_waiting_host_queue"));
-+        }
-+        return true;
-+    }
-+
-+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
-+    static boolean isPlayPauseButton(View view) {
-+        String name = buttonName(view);
-+        return (
-+                "player_control_play_pause_replay_button".equals(name) ||
-+                        "mini_player_play_pause_replay_button".equals(name)
-+        );
-+    }
-+
-+    private static String buttonName(View view) {
-+        if (view == null) return "";
-+        try {
-+            return view.getResources().getResourceEntryName(view.getId());
-+        } catch (Resources.NotFoundException ignored) {
-+            // Some native controls have IDs without a resource entry name.
-+        }
-+        return "";
-+    }
-+
-+    private static Router hostRouter() {
-+        Router value = router.get();
-+        if (value != null) return value;
-+        for (NowUi view : new ArrayList<>(views))
-+            if (view instanceof Router) {
-+                value = (Router) view;
-+                capture(value);
-+                return value;
-+            }
-+        return null;
-+    }
-+
+             Utils.runOnMainThread(() ->
+                     choices(video, id, () -> local(video), true)
+             );
+@@ -262,6 +282,25 @@ public final class JamPlayback {
+         return null;
+     }
+ 
 +    /** Called only by the authenticated host bridge; dispatch on the UI thread. */
 +    static void playEndpoint(byte[] raw) throws Exception {
 +        byte[] command = QueueCommand.forwardWatch(raw);
@@ -527,1168 +302,147 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/j
 +            task.cancel(false);
 +            throw timeout;
 +        }
-     }
- 
++    }
++
      private static void local(String video) {
-diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
---- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
-+++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
-@@ -48,202 +48,210 @@
-                     capability
-             );
-             if (
--                    request == null || request.length() > 32768
--            ) throw new IllegalArgumentException("Request size");
--            synchronized (LOCK) {
--                try {
--                    return BridgeProtocol.advertise(
--                            execute(
--                                    BridgeProtocol.validate(new JSONObject(request))
--                            )
--                    ).toString();
--                } catch (Exception e) {
--                    return error(e.getMessage()).toString();
--                }
--            }
--        }
--    };
--
--    @Override
--    public IBinder onBind(Intent intent) {
--        return JamUI.enabled() ? binder : null;
--    }
--
--    static JSONObject error(String s) {
--        try {
--            return new JSONObject()
--                    .put("ok", false)
--                    .put("error", s == null ? "Native queue operation failed" : s);
--        } catch (Exception e) {
--            throw new IllegalStateException(e);
--        }
--    }
--
--    private static <T> T nativeCall(Callable<T> call) throws Exception {
--        YouTubeMusicBridge.QueueAccess access = YouTubeMusicBridge.access();
--        FutureTask<T> task = new FutureTask<>(() -> {
--            if (YouTubeMusicBridge.access() != access) throw new IllegalStateException(
--                    "Player changed"
--            );
--            return call.call();
--        });
--        access.patch_jamExecutor().execute(task);
--        try {
--            return task.get(8, TimeUnit.SECONDS);
--        } catch (TimeoutException e) {
--            task.cancel(false);
--            throw new IllegalStateException(
--                    "Native operation timed out; refresh queue"
--            );
--        }
--    }
--
--    private static JSONObject snapshotOnExecutor(YouTubeMusicBridge.QueueAccess a)
--            throws Exception {
--        if (!a.patch_jamLocal()) throw new IllegalStateException(
--                "Jam supports local playback only; stop casting first"
--        );
--        Object[] items = a.patch_jamItems();
--        if (items.length > 500) throw new IllegalStateException(
--                "Queue exceeds 500-item Jam limit"
--        );
--        Object[] autoplay = a.patch_jamAutoplayItems();
--        if (
--                items.length + autoplay.length > 500
--        ) throw new IllegalStateException("Queue exceeds 500-item Jam limit");
--        JSONArray rows = new JSONArray();
--        StringBuilder key = new StringBuilder();
--        int current = a.patch_jamCurrent();
--        for (int i = 0; i < items.length; i++) {
--            Object item = items[i];
--            String id = Long.toString(a.patch_jamItemId(item));
--            String video = a.patch_jamVideoId(item);
--            String title = a.patch_jamTitle(item);
--            String artist = a.patch_jamArtist(item);
--            rows.put(
--                    new JSONObject()
--                            .put("id", id)
--                            .put("videoId", video)
--                            .put(
--                                    "title",
--                                    title == null
--                                            ? video
--                                            : title.substring(0, Math.min(title.length(), 200))
--                            )
--                            .put(
--                                    "artist",
--                                    artist == null
--                                            ? ""
--                                            : artist.substring(
--                                            0,
--                                            Math.min(artist.length(), 200)
--                                    )
--                            )
--                            .put("current", i == current)
--            );
--            key.append(id).append(':').append(video).append(';');
--        }
--        if (current >= 0 && current < items.length) rows.getJSONObject(
--                current
--        ).put(
--                "thumbnail",
--                QueueModel.thumbnail(
--                        YouTubeMusicBridge.thumbnail(items[current]),
--                        a.patch_jamVideoId(items[current])
--                )
--        );
--        if (current >= 0 && current < items.length) {
--            String artwork = JamClock.artwork(
--                    a.patch_jamVideoId(items[current])
--            );
--            if (!artwork.isEmpty()) rows.getJSONObject(current).put(
--                    "artwork",
--                    artwork
--            );
--        }
--        JSONArray suggested = new JSONArray();
--        key.append("|autoplay|");
--        for (Object item : autoplay) {
--            String id = Long.toString(a.patch_jamItemId(item)),
--                    video = a.patch_jamVideoId(item),
--                    title = a.patch_jamTitle(item),
--                    artist = a.patch_jamArtist(item);
--            suggested.put(
--                    new JSONObject()
--                            .put("id", id)
--                            .put("videoId", video)
--                            .put(
--                                    "title",
--                                    title == null
--                                            ? video
--                                            : title.substring(0, Math.min(title.length(), 200))
--                            )
--                            .put(
--                                    "artist",
--                                    artist == null
--                                            ? ""
--                                            : artist.substring(
--                                            0,
--                                            Math.min(artist.length(), 200)
--                                    )
--                            )
--                            .put("current", false)
--            );
--            key.append(id).append(':').append(video).append(';');
--        }
--        key.append(rows)
--                .append(suggested)
--                .append('@')
--                .append(current);
--        String next = key.toString();
--        if (!signature.equals(next)) {
--            signature = next;
--            revision++;
--        }
--        return new JSONObject()
--                .put("ok", true)
--                .put("revision", generation + ":" + revision)
--                .put("items", rows)
--                .put("autoplay", suggested)
--                .put("clock", JamClock.snapshot());
--    }
--
--    private static JSONObject snapshot() throws Exception {
--        return nativeCall(() -> snapshotOnExecutor(YouTubeMusicBridge.access()));
--    }
--
--    @SuppressWarnings("BusyWait")
--    private static JSONObject execute(JSONObject r) throws Exception {
--        String op = r.getString("op");
--        if ("HELLO".equals(op)) return new JSONObject().put("ok", true);
--        if ("SNAPSHOT".equals(op)) return snapshot();
--        if (
--                !Arrays.asList(
--                        "ADD",
--                        "PLAY_NEXT",
--                        "REMOVE",
--                        "MOVE",
--                        "PLAY",
--                        "SEEK",
--                        "SKIP_NEXT",
--                        "SKIP_PREVIOUS"
--                ).contains(op)
--        ) return error("Unsupported operation");
--        String id = r.getString("id");
--        if (!UUID.fromString(id).toString().equals(id)) return error(
--                "Invalid command id"
--        );
--        String body = r.toString();
--        if (requests.containsKey(id)) return body.equals(requests.get(id))
--                ? new JSONObject(Objects.requireNonNull(results.get(id)))
--                : error("Command id reused");
--        if (requests.size() >= 8192) return error(
--                "Restart YouTube Music to reset command capacity"
--        );
--        requests.put(id, body);
--        JSONObject result;
--        try {
--            switch (op) {
-+                    request == null || request.length() > 100 * 1024
-+            ) throw new IllegalArgumentException("Request size");
-+            synchronized (LOCK) {
-+                try {
-+                    return BridgeProtocol.advertise(
-+                            execute(
-+                                    BridgeProtocol.validate(new JSONObject(request))
-+                            )
-+                    ).toString();
-+                } catch (Exception e) {
-+                    return error(e.getMessage()).toString();
-+                }
-+            }
-+        }
-+    };
-+
-+    @Override
-+    public IBinder onBind(Intent intent) {
-+        return JamUI.enabled() ? binder : null;
-+    }
-+
-+    static JSONObject error(String s) {
-+        try {
-+            return new JSONObject()
-+                    .put("ok", false)
-+                    .put("error", s == null ? "Native queue operation failed" : s);
-+        } catch (Exception e) {
-+            throw new IllegalStateException(e);
-+        }
-+    }
-+
-+    private static <T> T nativeCall(Callable<T> call) throws Exception {
-+        YouTubeMusicBridge.QueueAccess access = YouTubeMusicBridge.access();
-+        FutureTask<T> task = new FutureTask<>(() -> {
-+            if (YouTubeMusicBridge.access() != access) throw new IllegalStateException(
-+                    "Player changed"
-+            );
-+            return call.call();
-+        });
-+        access.patch_jamExecutor().execute(task);
-+        try {
-+            return task.get(8, TimeUnit.SECONDS);
-+        } catch (TimeoutException e) {
-+            task.cancel(false);
-+            throw new IllegalStateException(
-+                    "Native operation timed out; refresh queue"
-+            );
-+        }
-+    }
-+
-+    private static JSONObject snapshotOnExecutor(YouTubeMusicBridge.QueueAccess a)
-+            throws Exception {
-+        if (!a.patch_jamLocal()) throw new IllegalStateException(
-+                "Jam supports local playback only; stop casting first"
-+        );
-+        Object[] items = a.patch_jamItems();
-+        if (items.length > 500) throw new IllegalStateException(
-+                "Queue exceeds 500-item Jam limit"
-+        );
-+        Object[] autoplay = a.patch_jamAutoplayItems();
-+        if (
-+                items.length + autoplay.length > 500
-+        ) throw new IllegalStateException("Queue exceeds 500-item Jam limit");
-+        JSONArray rows = new JSONArray();
-+        StringBuilder key = new StringBuilder();
-+        int current = a.patch_jamCurrent();
-+        for (int i = 0; i < items.length; i++) {
-+            Object item = items[i];
-+            String id = Long.toString(a.patch_jamItemId(item));
-+            String video = a.patch_jamVideoId(item);
-+            String title = a.patch_jamTitle(item);
-+            String artist = a.patch_jamArtist(item);
-+            rows.put(
-+                    new JSONObject()
-+                            .put("id", id)
-+                            .put("videoId", video)
-+                            .put(
-+                                    "title",
-+                                    title == null
-+                                            ? video
-+                                            : title.substring(0, Math.min(title.length(), 200))
-+                            )
-+                            .put(
-+                                    "artist",
-+                                    artist == null
-+                                            ? ""
-+                                            : artist.substring(
-+                                            0,
-+                                            Math.min(artist.length(), 200)
-+                                    )
-+                            )
-+                            .put("current", i == current)
-+            );
-+            key.append(id).append(':').append(video).append(';');
-+        }
-+        if (current >= 0 && current < items.length) rows.getJSONObject(
-+                current
-+        ).put(
-+                "thumbnail",
-+                QueueModel.thumbnail(
-+                        YouTubeMusicBridge.thumbnail(items[current]),
-+                        a.patch_jamVideoId(items[current])
-+                )
-+        );
-+        if (current >= 0 && current < items.length) {
-+            String artwork = JamClock.artwork(
-+                    a.patch_jamVideoId(items[current])
-+            );
-+            if (!artwork.isEmpty()) rows.getJSONObject(current).put(
-+                    "artwork",
-+                    artwork
-+            );
-+        }
-+        JSONArray suggested = new JSONArray();
-+        key.append("|autoplay|");
-+        for (Object item : autoplay) {
-+            String id = Long.toString(a.patch_jamItemId(item)),
-+                    video = a.patch_jamVideoId(item),
-+                    title = a.patch_jamTitle(item),
-+                    artist = a.patch_jamArtist(item);
-+            suggested.put(
-+                    new JSONObject()
-+                            .put("id", id)
-+                            .put("videoId", video)
-+                            .put(
-+                                    "title",
-+                                    title == null
-+                                            ? video
-+                                            : title.substring(0, Math.min(title.length(), 200))
-+                            )
-+                            .put(
-+                                    "artist",
-+                                    artist == null
-+                                            ? ""
-+                                            : artist.substring(
-+                                            0,
-+                                            Math.min(artist.length(), 200)
-+                                    )
-+                            )
-+                            .put("current", false)
-+            );
-+            key.append(id).append(':').append(video).append(';');
-+        }
-+        key.append(rows)
-+                .append(suggested)
-+                .append('@')
-+                .append(current);
-+        String next = key.toString();
-+        if (!signature.equals(next)) {
-+            signature = next;
-+            revision++;
-+        }
-+        return new JSONObject()
-+                .put("ok", true)
-+                .put("revision", generation + ":" + revision)
-+                .put("items", rows)
-+                .put("autoplay", suggested)
-+                .put("clock", JamClock.snapshot());
-+    }
-+
-+    private static JSONObject snapshot() throws Exception {
-+        return nativeCall(() -> snapshotOnExecutor(YouTubeMusicBridge.access()));
-+    }
-+
-+    @SuppressWarnings("BusyWait")
-+    private static JSONObject execute(JSONObject r) throws Exception {
-+        String op = r.getString("op");
-+        if ("HELLO".equals(op)) return new JSONObject().put("ok", true);
-+        if ("SNAPSHOT".equals(op)) return snapshot();
-+        if (
-+                !Arrays.asList(
-+                        "ADD",
-+                        "PLAY_ENDPOINT",
-+                        "PLAY_NEXT",
-+                        "REMOVE",
-+                        "MOVE",
-+                        "PLAY",
-+                        "SEEK",
-+                        "SKIP_NEXT",
-+                        "SKIP_PREVIOUS"
-+                ).contains(op)
-+        ) return error("Unsupported operation");
-+        String id = r.getString("id");
-+        if (!UUID.fromString(id).toString().equals(id)) return error(
-+                "Invalid command id"
-+        );
-+        String body = r.toString();
-+        if (requests.containsKey(id)) return body.equals(requests.get(id))
-+                ? new JSONObject(Objects.requireNonNull(results.get(id)))
-+                : error("Command id reused");
-+        if (requests.size() >= 8192) return error(
-+                "Restart YouTube Music to reset command capacity"
-+        );
-+        requests.put(id, body);
-+        JSONObject result;
-+        try {
-+            switch (op) {
-+                case "PLAY_ENDPOINT" -> {
-+                    String encoded = r.getString("endpoint");
-+                    if (encoded.length() > 87384) throw new IllegalArgumentException("Endpoint size");
-+                    byte[] endpoint = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP);
-+                    JamPlayback.playEndpoint(endpoint);
-+                    result = new JSONObject().put("ok", true).put("dispatched", true);
-+                }
-                 case "SKIP_NEXT", "SKIP_PREVIOUS" -> {
-                     snapshot(); // Validate the host's local queue before controlling playback.
- 
+         Router r = hostRouter();
+         if (r == null) throw new IllegalStateException(
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+index 14f455a..e23926d 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
-@@ -76,372 +76,382 @@
+@@ -76,7 +76,14 @@ public final class JamUI {
      private static volatile boolean joining;
      static int pending;
  
--    static boolean participant() {
--        String role = JamPanel.role(latest);
--        return (
--                joining ||
--                        "Joining".equals(role) ||
--                        "Participant".equals(role) ||
--                        JamMirror.active()
--        );
--    }
--
--    static void unsupported() {
--        Utils.runOnMainThread(() ->
--                Utils.showToastLong(str("morphe_music_jam_unsupported"))
--        );
--    }
--
--    private static void publish(JSONObject value) {
--        latest = value;
--        JSONObject session = value.optJSONObject("session");
--        if (
--                session != null && !"Participant".equals(session.optString("role"))
--        ) {
--            // Restore immediately even if the native queue bridge was recreated or is unavailable.
--            JamArtwork.clear();
--        }
--        JamClock.accept(value);
--        JamMirror.accept(application, value);
--        notifyState();
--    }
--
--    static void notifyState() {
--        for (Consumer<JSONObject> listener : new ArrayList<>(observers))
--            listener.accept(latest);
--    }
--
--    private static Context application;
--    private static final String COMPANION_PACKAGE = "companionPackage",
--            COMPANION_SERVICE = ".JamService",
--            COMPANION_ACTIVITY = ".MainActivity";
--
--    static int dp(Context c, int value) {
--        return Math.round(value * c.getResources().getDisplayMetrics().density);
--    }
--
--    static String capability(Context c) {
--        return c.getSharedPreferences("jam", 0).getString("cap", "");
--    }
--
--    static String companionPackage(Context c) {
--        String value = c
--                .getSharedPreferences("jam", 0)
--                .getString(COMPANION_PACKAGE, Trust.COMPANION);
--        return validPackage(value) ? value : Trust.COMPANION;
--    }
--
--    private static boolean validPackage(String value) {
--        return (
--                value != null &&
--                        value.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
--        );
--    }
--
--    private static ComponentName companionComponent(Context c, String name) {
--        String pkg = companionPackage(c);
--        return new ComponentName(pkg, pkg + name);
--    }
--
--    static void configureCompanion(Context c) {
--        EditText input = CustomDialog.createEditText(c);
--        input.setSingleLine();
--        input.setText(companionPackage(c));
--        input.setSelectAllOnFocus(true);
--        input.setHint(str("morphe_music_jam_package_example"));
--        input.setPadding(
--                dp(c, 24),
--                input.getPaddingTop(),
--                dp(c, 24),
--                input.getPaddingBottom()
--        );
--        CustomDialog ui = createDialog(
--                c,
--                str("morphe_music_jam_companion_package_title"),
--                str("morphe_music_jam_package_message"),
--                input,
--                str("morphe_cancel")
--        );
--        Dialog dialog = ui.getDialog();
--        addDialogButton(ui, str("morphe_music_jam_use_package"), false, () -> {
--            String value = input.getText().toString().trim();
--            if (!validPackage(value)) {
--                input.setError(str("morphe_music_jam_invalid_package"));
--                return;
--            }
--            resetCompanion(c);
--            c.getSharedPreferences("jam", 0)
--                    .edit()
--                    .putString(COMPANION_PACKAGE, value)
--                    .remove("cap")
--                    .apply();
--            latest = new JSONObject();
--            dialog.dismiss();
--            Utils.showToastLong(str("morphe_music_jam_package_saved"));
--        });
--        dialog.show();
--    }
--
--    private static void resetCompanion(Context c) {
--        Context app = c.getApplicationContext();
--        ServiceConnection old = connection;
--        connection = null;
--        companion = null;
--        ready = new CompletableFuture<>();
--        binding = false;
--        if (old != null) try {
--            app.unbindService(old);
--        } catch (IllegalArgumentException error) {
--            Logger.printInfo(() -> "Jam companion was already unbound", error);
--        }
--    }
--
--    static Activity activity(Context c) {
--        while (c instanceof ContextWrapper) {
--            if (c instanceof Activity) return (Activity) c;
--            c = ((ContextWrapper) c).getBaseContext();
--        }
--        return Utils.getActivity();
--    }
--
--    public static boolean enabled() {
--        return ENABLED;
--    }
--
--    public static void install(Activity a) {
--        if (!ENABLED) return;
--        Utils.runOnMainThread(() -> {
--            try {
--                application = a.getApplicationContext();
--                if (!capability(a).isEmpty()) {
--                    bind(a);
--                    ensurePolling();
--                }
--            } catch (Exception error) {
--                Logger.printInfo(() -> "Could not initialize Jam UI", error);
--            }
--        });
--    }
--
--    static void observe(Context c, Consumer<JSONObject> observer) {
--        if (!ENABLED) return;
--        observers.add(observer);
--        observer.accept(latest);
--        application = c.getApplicationContext();
--        bind(c);
--        pollNow();
--    }
--
--    static void unobserve(Consumer<JSONObject> observer) {
--        observers.remove(observer);
--    }
--
--    private static boolean feedEnabled() {
--        return application != null && !capability(application).isEmpty();
--    }
--
--    private static boolean sessionActive() {
--        JSONObject session = latest.optJSONObject("session");
--        String role =
--                session == null ? "Idle" : session.optString("role", "Idle");
--        return !"Idle".equals(role);
--    }
--
--    private static void ensurePolling() {
--        if (!polling) {
--            polling = true;
--            main.post(poll);
--        }
--    }
--
--    private static void pollNow() {
--        polling = true;
--        main.removeCallbacks(poll);
--        main.post(poll);
--    }
--
--    // The utility wraps callbacks on another handler, preventing pollNow() from canceling them.
--    private static final Runnable poll = new Runnable() {
--        public void run() {
--            try {
--                if (
--                        (!observers.isEmpty() || feedEnabled()) &&
--                                !inFlight &&
--                                companion != null
--                ) {
--                    inFlight = true;
--                    final long epoch = stateEpoch.get();
--                    updates.execute(() -> {
--                        JSONObject value;
--                        try {
--                            value = companionCall(
--                                    application,
--                                    companion,
--                                    new JSONObject().put("op", "VIEW")
--                            );
--                        } catch (Exception e) {
--                            value = JamBridgeService.error(
--                                    str("morphe_music_jam_disconnected")
--                            );
--                        }
--                        JSONObject received = value;
--                        Utils.runOnMainThread(() -> {
--                            inFlight = false;
--                            if (epoch != stateEpoch.get() || joining) return;
--                            publish(received);
--                        });
--                    });
--                }
--                if (observers.isEmpty() && !feedEnabled()) {
--                    polling = false;
--                    return;
--                }
--                main.postDelayed(
--                        this,
--                        sessionActive() || !observers.isEmpty() ? 400 : 3000
--                );
--            } catch (Exception error) {
--                polling = false;
--                Logger.printInfo(() -> "Could not poll Jam state", error);
--            }
--        }
--    };
--
--    private static void bind(Context c) {
--        if (binding || capability(c).isEmpty()) return;
--        Context app = c.getApplicationContext();
--        try {
--            connection = new ServiceConnection() {
--                public void onServiceConnected(ComponentName n, IBinder b) {
--                    companion = IJamCompanion.Stub.asInterface(b);
--                    ready.complete(companion);
--                    pollNow();
--                }
--
--                public void onServiceDisconnected(ComponentName n) {
--                    companion = null;
--                    ready = new CompletableFuture<>();
--                    // Android retains this binding and reconnects it automatically.
--                    notifyState();
--                }
--
--                public void onBindingDied(ComponentName n) {
--                    companion = null;
--                    ready = new CompletableFuture<>();
--                    binding = false;
--                    connection = null;
--                    try {
--                        app.unbindService(this);
--                    } catch (IllegalArgumentException error) {
--                        Logger.printInfo(
--                                () -> "Jam companion binding was already gone",
--                                error
--                        );
--                    }
--                    Utils.runOnMainThreadDelayed(() -> bind(app), 1500);
--                }
--            };
--            binding = app.bindService(
--                    new Intent().setComponent(
--                            companionComponent(app, COMPANION_SERVICE)
--                    ),
--                    connection,
--                    Context.BIND_AUTO_CREATE
--            );
--            if (!binding) connection = null;
--        } catch (Exception e) {
--            companion = null;
--            binding = false;
--            connection = null;
--            Logger.printInfo(() -> "Could not bind Jam companion", e);
--        }
--    }
--
--    private static JSONObject companionCall(
--            Context context,
--            IJamCompanion service,
--            JSONObject request
--    ) throws Exception {
--        JSONObject envelope = BridgeProtocol.advertise(
--                new JSONObject(request.toString())
--        );
--        return BridgeProtocol.validate(
--                new JSONObject(
--                        service.call(capability(context), envelope.toString())
--                )
--        );
--    }
--
--    static JSONObject command(String operation) {
--        try {
--            return new JSONObject()
--                    .put("op", operation)
--                    .put("id", UUID.randomUUID().toString());
--        } catch (Exception e) {
--            throw new IllegalStateException(e);
--        }
--    }
--
--    static void call(Context c, JSONObject request, Consumer<JSONObject> done) {
--        if (Looper.myLooper() != Looper.getMainLooper()) {
--            Utils.runOnMainThread(() -> call(c, request, done));
--            return;
--        }
--        bind(c);
--        application = c.getApplicationContext();
--        final String operation = request.optString("op");
--        final long epoch;
--        if (
--                "JOIN".equals(operation) ||
--                        "END".equals(operation) ||
--                        "HOST".equals(operation)
--        ) {
--            stateEpoch.incrementAndGet();
--            joining = "JOIN".equals(operation);
--            if (joining) {
--                try {
--                    publish(
--                            new JSONObject().put(
--                                    "session",
--                                    new JSONObject().put("role", "Joining")
--                            )
--                    );
--                } catch (Exception error) {
--                    Logger.printInfo(() -> "Could not display Jam join", error);
--                }
--            }
--        }
--        epoch = stateEpoch.get();
--        pending++;
--        notifyState();
--        ("END".equals(request.optString("op")) ? updates : commands).execute(
--                () -> {
--                    JSONObject value;
--                    try {
--                        IJamCompanion service = companion;
--                        if (service == null) service = ready.get(
--                                5,
--                                TimeUnit.SECONDS
--                        );
--                        if (epoch != stateEpoch.get()) throw new IllegalStateException(
--                                str("morphe_music_jam_cancelled")
--                        );
--                        value = companionCall(c, service, request);
--                    } catch (Exception e) {
--                        value = JamBridgeService.error(e.getMessage());
--                    }
--                    JSONObject response = value;
--                    Utils.runOnMainThread(() -> {
--                        pending = Math.max(0, pending - 1);
--                        if (epoch != stateEpoch.get()) {
--                            notifyState();
--                            return;
--                        }
--                        // Discard VIEW replies sampled before this lifecycle acknowledgement.
--                        if (
--                                "JOIN".equals(operation) ||
--                                        "HOST".equals(operation) ||
--                                        "END".equals(operation)
 +    private static volatile boolean lanMode;
 +
 +    static boolean lanSelected() {
 +        return lanMode;
 +    }
 +
-+    static boolean participant() {
+     static boolean participant() {
 +        if (lanMode) return true;
-+        String role = JamPanel.role(latest);
-+        return (
-+                joining ||
-+                        "Joining".equals(role) ||
-+                        "Participant".equals(role) ||
-+                        JamMirror.active()
-+        );
-+    }
-+
-+    static void unsupported() {
-+        Utils.runOnMainThread(() ->
-+                Utils.showToastLong(str("morphe_music_jam_unsupported"))
-+        );
-+    }
-+
-+    private static void publish(JSONObject value) {
-+        latest = value;
-+        JSONObject session = value.optJSONObject("session");
-+        if (session != null) lanMode = session.optBoolean("lan");
-+        if (
-+                session != null && !"Participant".equals(session.optString("role"))
-+        ) {
-+            // Restore immediately even if the native queue bridge was recreated or is unavailable.
-+            JamArtwork.clear();
-+        }
-+        JamClock.accept(value);
-+        JamMirror.accept(application, value);
-+        notifyState();
-+    }
-+
-+    static void notifyState() {
-+        for (Consumer<JSONObject> listener : new ArrayList<>(observers))
-+            listener.accept(latest);
-+    }
-+
-+    private static Context application;
-+    private static final String COMPANION_PACKAGE = "companionPackage",
-+            COMPANION_SERVICE = ".JamService",
-+            COMPANION_ACTIVITY = ".MainActivity";
-+
-+    static int dp(Context c, int value) {
-+        return Math.round(value * c.getResources().getDisplayMetrics().density);
-+    }
-+
-+    static String capability(Context c) {
-+        return c.getSharedPreferences("jam", 0).getString("cap", "");
-+    }
-+
-+    static String companionPackage(Context c) {
-+        String value = c
-+                .getSharedPreferences("jam", 0)
-+                .getString(COMPANION_PACKAGE, Trust.COMPANION);
-+        return validPackage(value) ? value : Trust.COMPANION;
-+    }
-+
-+    private static boolean validPackage(String value) {
-+        return (
-+                value != null &&
-+                        value.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
-+        );
-+    }
-+
-+    private static ComponentName companionComponent(Context c, String name) {
-+        String pkg = companionPackage(c);
-+        return new ComponentName(pkg, pkg + name);
-+    }
-+
-+    static void configureCompanion(Context c) {
-+        EditText input = CustomDialog.createEditText(c);
-+        input.setSingleLine();
-+        input.setText(companionPackage(c));
-+        input.setSelectAllOnFocus(true);
-+        input.setHint(str("morphe_music_jam_package_example"));
-+        input.setPadding(
-+                dp(c, 24),
-+                input.getPaddingTop(),
-+                dp(c, 24),
-+                input.getPaddingBottom()
-+        );
-+        CustomDialog ui = createDialog(
-+                c,
-+                str("morphe_music_jam_companion_package_title"),
-+                str("morphe_music_jam_package_message"),
-+                input,
-+                str("morphe_cancel")
-+        );
-+        Dialog dialog = ui.getDialog();
-+        addDialogButton(ui, str("morphe_music_jam_use_package"), false, () -> {
-+            String value = input.getText().toString().trim();
-+            if (!validPackage(value)) {
-+                input.setError(str("morphe_music_jam_invalid_package"));
-+                return;
+         String role = JamPanel.role(latest);
+         return (
+                 joining ||
+@@ -95,6 +102,13 @@ public final class JamUI {
+     private static void publish(JSONObject value) {
+         latest = value;
+         JSONObject session = value.optJSONObject("session");
++        if (session != null) {
++            boolean next = session.optBoolean("lan");
++            if (next != lanMode && application != null) {
++                application.getSharedPreferences("jam", 0).edit().putBoolean("lanMode", next).apply();
 +            }
-+            resetCompanion(c);
-+            c.getSharedPreferences("jam", 0)
-+                    .edit()
-+                    .putString(COMPANION_PACKAGE, value)
-+                    .remove("cap")
-+                    .apply();
-+            latest = new JSONObject();
-+            dialog.dismiss();
-+            Utils.showToastLong(str("morphe_music_jam_package_saved"));
-+        });
-+        dialog.show();
-+    }
-+
-+    private static void resetCompanion(Context c) {
-+        Context app = c.getApplicationContext();
-+        ServiceConnection old = connection;
-+        connection = null;
-+        companion = null;
-+        ready = new CompletableFuture<>();
-+        binding = false;
-+        if (old != null) try {
-+            app.unbindService(old);
-+        } catch (IllegalArgumentException error) {
-+            Logger.printInfo(() -> "Jam companion was already unbound", error);
++            lanMode = next;
 +        }
-+    }
-+
-+    static Activity activity(Context c) {
-+        while (c instanceof ContextWrapper) {
-+            if (c instanceof Activity) return (Activity) c;
-+            c = ((ContextWrapper) c).getBaseContext();
-+        }
-+        return Utils.getActivity();
-+    }
-+
-+    public static boolean enabled() {
-+        return ENABLED;
-+    }
-+
-+    public static void install(Activity a) {
-+        if (!ENABLED) return;
-+        Utils.runOnMainThread(() -> {
-+            try {
-+                application = a.getApplicationContext();
-+                if (!capability(a).isEmpty()) {
-+                    bind(a);
-+                    ensurePolling();
-+                }
-+            } catch (Exception error) {
-+                Logger.printInfo(() -> "Could not initialize Jam UI", error);
-+            }
-+        });
-+    }
-+
-+    static void observe(Context c, Consumer<JSONObject> observer) {
-+        if (!ENABLED) return;
-+        observers.add(observer);
-+        observer.accept(latest);
-+        application = c.getApplicationContext();
-+        bind(c);
-+        pollNow();
-+    }
-+
-+    static void unobserve(Consumer<JSONObject> observer) {
-+        observers.remove(observer);
-+    }
-+
-+    private static boolean feedEnabled() {
-+        return application != null && !capability(application).isEmpty();
-+    }
-+
-+    private static boolean sessionActive() {
-+        JSONObject session = latest.optJSONObject("session");
-+        String role =
-+                session == null ? "Idle" : session.optString("role", "Idle");
-+        return !"Idle".equals(role);
-+    }
-+
-+    private static void ensurePolling() {
-+        if (!polling) {
-+            polling = true;
-+            main.post(poll);
-+        }
-+    }
-+
-+    private static void pollNow() {
-+        polling = true;
-+        main.removeCallbacks(poll);
-+        main.post(poll);
-+    }
-+
-+    // The utility wraps callbacks on another handler, preventing pollNow() from canceling them.
-+    private static final Runnable poll = new Runnable() {
-+        public void run() {
-+            try {
-+                if (
-+                        (!observers.isEmpty() || feedEnabled()) &&
-+                                !inFlight &&
-+                                companion != null
-+                ) {
-+                    inFlight = true;
-+                    final long epoch = stateEpoch.get();
-+                    updates.execute(() -> {
-+                        JSONObject value;
-+                        try {
-+                            value = companionCall(
-+                                    application,
-+                                    companion,
-+                                    new JSONObject().put("op", "VIEW")
-+                            );
-+                        } catch (Exception e) {
-+                            value = JamBridgeService.error(
-+                                    str("morphe_music_jam_disconnected")
-+                            );
-+                        }
-+                        JSONObject received = value;
-+                        Utils.runOnMainThread(() -> {
-+                            inFlight = false;
-+                            if (epoch != stateEpoch.get() || joining) return;
-+                            publish(received);
-+                        });
-+                    });
-+                }
-+                if (observers.isEmpty() && !feedEnabled()) {
-+                    polling = false;
-+                    return;
-+                }
-+                main.postDelayed(
-+                        this,
-+                        sessionActive() || !observers.isEmpty() ? 400 : 3000
-+                );
-+            } catch (Exception error) {
-+                polling = false;
-+                Logger.printInfo(() -> "Could not poll Jam state", error);
-+            }
-+        }
-+    };
-+
-+    private static void bind(Context c) {
-+        if (binding || capability(c).isEmpty()) return;
-+        Context app = c.getApplicationContext();
-+        try {
-+            connection = new ServiceConnection() {
-+                public void onServiceConnected(ComponentName n, IBinder b) {
-+                    companion = IJamCompanion.Stub.asInterface(b);
-+                    ready.complete(companion);
-+                    pollNow();
-+                }
-+
-+                public void onServiceDisconnected(ComponentName n) {
-+                    companion = null;
-+                    ready = new CompletableFuture<>();
-+                    // Android retains this binding and reconnects it automatically.
-+                    notifyState();
-+                }
-+
-+                public void onBindingDied(ComponentName n) {
-+                    companion = null;
-+                    ready = new CompletableFuture<>();
-+                    binding = false;
-+                    connection = null;
-+                    try {
-+                        app.unbindService(this);
-+                    } catch (IllegalArgumentException error) {
-+                        Logger.printInfo(
-+                                () -> "Jam companion binding was already gone",
-+                                error
-+                        );
-+                    }
-+                    Utils.runOnMainThreadDelayed(() -> bind(app), 1500);
-+                }
-+            };
-+            binding = app.bindService(
-+                    new Intent().setComponent(
-+                            companionComponent(app, COMPANION_SERVICE)
-+                    ),
-+                    connection,
-+                    Context.BIND_AUTO_CREATE
-+            );
-+            if (!binding) connection = null;
-+        } catch (Exception e) {
-+            companion = null;
-+            binding = false;
-+            connection = null;
-+            Logger.printInfo(() -> "Could not bind Jam companion", e);
-+        }
-+    }
-+
-+    private static JSONObject companionCall(
-+            Context context,
-+            IJamCompanion service,
-+            JSONObject request
-+    ) throws Exception {
-+        JSONObject envelope = BridgeProtocol.advertise(
-+                new JSONObject(request.toString())
-+        );
-+        return BridgeProtocol.validate(
-+                new JSONObject(
-+                        service.call(capability(context), envelope.toString())
-+                )
-+        );
-+    }
-+
-+    static JSONObject command(String operation) {
-+        try {
-+            return new JSONObject()
-+                    .put("op", operation)
-+                    .put("id", UUID.randomUUID().toString());
-+        } catch (Exception e) {
-+            throw new IllegalStateException(e);
-+        }
-+    }
-+
-+    static void call(Context c, JSONObject request, Consumer<JSONObject> done) {
-+        if (Looper.myLooper() != Looper.getMainLooper()) {
-+            Utils.runOnMainThread(() -> call(c, request, done));
-+            return;
-+        }
-+        bind(c);
-+        application = c.getApplicationContext();
-+        final String operation = request.optString("op");
-+        final long epoch;
-+        if (
-+                "JOIN".equals(operation) ||
-+                        "END".equals(operation) ||
+         if (
+                 session != null && !"Participant".equals(session.optString("role"))
+         ) {
+@@ -213,6 +227,8 @@ public final class JamUI {
+         Utils.runOnMainThread(() -> {
+             try {
+                 application = a.getApplicationContext();
++                lanMode = application.getSharedPreferences("jam", 0).getBoolean("lanMode", false);
++                if (lanMode) JamClock.participation(true);
+                 if (!capability(a).isEmpty()) {
+                     bind(a);
+                     ensurePolling();
+@@ -241,6 +257,7 @@ public final class JamUI {
+     }
+ 
+     private static boolean sessionActive() {
++        if (lanMode) return true;
+         JSONObject session = latest.optJSONObject("session");
+         String role =
+                 session == null ? "Idle" : session.optString("role", "Idle");
+@@ -394,7 +411,8 @@ public final class JamUI {
+         if (
+                 "JOIN".equals(operation) ||
+                         "END".equals(operation) ||
+-                        "HOST".equals(operation)
 +                        "HOST".equals(operation) ||
 +                        "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation)
-+        ) {
-+            stateEpoch.incrementAndGet();
-+            joining = "JOIN".equals(operation);
-+            if (joining) {
-+                try {
-+                    publish(
-+                            new JSONObject().put(
-+                                    "session",
-+                                    new JSONObject().put("role", "Joining")
-+                            )
-+                    );
-+                } catch (Exception error) {
-+                    Logger.printInfo(() -> "Could not display Jam join", error);
-+                }
-+            }
-+        }
-+        epoch = stateEpoch.get();
-+        pending++;
-+        notifyState();
-+        ("END".equals(request.optString("op")) ? updates : commands).execute(
-+                () -> {
-+                    JSONObject value;
-+                    try {
-+                        IJamCompanion service = companion;
-+                        if (service == null) service = ready.get(
-+                                5,
-+                                TimeUnit.SECONDS
-+                        );
-+                        if (epoch != stateEpoch.get()) throw new IllegalStateException(
-+                                str("morphe_music_jam_cancelled")
-+                        );
-+                        value = companionCall(c, service, request);
-+                    } catch (Exception e) {
-+                        value = JamBridgeService.error(e.getMessage());
-+                    }
-+                    JSONObject response = value;
-+                    Utils.runOnMainThread(() -> {
-+                        pending = Math.max(0, pending - 1);
-+                        if (epoch != stateEpoch.get()) {
-+                            notifyState();
-+                            return;
-+                        }
-+                        // Discard VIEW replies sampled before this lifecycle acknowledgement.
-+                        if (
-+                                "JOIN".equals(operation) ||
-+                                        "HOST".equals(operation) ||
+         ) {
+             stateEpoch.incrementAndGet();
+             joining = "JOIN".equals(operation);
+@@ -441,7 +459,8 @@ public final class JamUI {
+                         if (
+                                 "JOIN".equals(operation) ||
+                                         "HOST".equals(operation) ||
+-                                        "END".equals(operation)
 +                                        "END".equals(operation) ||
 +                                        "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation)
                          ) stateEpoch.incrementAndGet();
                          if ("JOIN".equals(operation)) joining = false;
                          if (response.has("session")) publish(response);
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
+index 865ac92..7c7d109 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
+@@ -25,6 +25,8 @@ public final class QueueCommand {
+ 
+     /** NavigationEndpoint.watchEndpoint extension field in the 9.15.51 wire schema. */
+     private static final int WATCH_ENDPOINT_FIELD = 48_687_757;
++    private static final int WATCH_PLAYLIST_ENDPOINT_FIELD = 52_666_186;
++    private static final int ALTERNATE_WATCH_ENDPOINT_FIELD = 57_703_777;
+ 
+     /**
+      * Queue mutation endpoint extension observed in YT Music 9.15.51.
+@@ -60,6 +62,55 @@ public final class QueueCommand {
+         }
+     }
+ 
++    /** Recognize native playback commands without affecting ordinary Jam navigation. */
++    public static boolean isLanPlayback(byte[] data) {
++        if (data == null || data.length > 65536) return false;
++        try {
++            return field(data, WATCH_ENDPOINT_FIELD) != null ||
++                    field(data, WATCH_PLAYLIST_ENDPOINT_FIELD) != null ||
++                    field(data, ALTERNATE_WATCH_ENDPOINT_FIELD) != null;
++        } catch (RuntimeException e) {
++            return false;
++        }
++    }
++
++    private static boolean playlistId(byte[] value) {
++        return value != null && value.length <= 512 &&
++                new String(value, StandardCharsets.US_ASCII).matches("[A-Za-z0-9_-]+");
++    }
++
++    /** Preserve index, params, radio/playlist and playback options inside the exact native
++     * endpoint. Strip unrelated outer actions and reject ambiguous or invalid targets. */
++    public static byte[] forwardWatch(byte[] data) {
++        if (data == null || data.length > 65536)
++            throw new IllegalArgumentException("Invalid endpoint size");
++        int selected = 0;
++        byte[] body = null;
++        for (int kind : new int[] {WATCH_ENDPOINT_FIELD, WATCH_PLAYLIST_ENDPOINT_FIELD,
++                ALTERNATE_WATCH_ENDPOINT_FIELD}) {
++            byte[] candidate = field(data, kind);
++            if (candidate == null) continue;
++            if (body != null) throw new IllegalArgumentException("Ambiguous playback command");
++            selected = kind;
++            body = candidate;
++        }
++        if (body == null) throw new IllegalArgumentException("No playback endpoint");
++        if (selected == WATCH_PLAYLIST_ENDPOINT_FIELD) {
++            if (!playlistId(field(body, 1))) throw new IllegalArgumentException("Invalid playlist");
++        } else {
++            byte[] video = field(body, 1), playlist = field(body, 2);
++            if (video != null && !VideoInformation.isVideoId(new String(video, StandardCharsets.US_ASCII)))
++                throw new IllegalArgumentException("Invalid video");
++            if (playlist != null && !playlistId(playlist))
++                throw new IllegalArgumentException("Invalid playlist");
++            if (video == null && playlist == null)
++                throw new IllegalArgumentException("Missing playback target");
++        }
++        ByteArrayOutputStream endpoint = new ByteArrayOutputStream();
++        bytes(endpoint, selected, body);
++        return endpoint.toByteArray();
++    }
++
+     public static boolean isPlayback(byte[] data) {
+         try {
+             return (
