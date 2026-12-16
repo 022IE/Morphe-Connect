@@ -18,6 +18,8 @@ import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.Socket
+import java.util.UUID
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -140,17 +142,58 @@ internal class PlayerHostService : Service() {
         val envelope = DataInputStream(socket.inputStream).readJson(MAX_REQUEST)
         if (envelope.optInt("version") != 1 || !sameSecret(code.token, envelope.optString("token"))) return
         val request = envelope.getJSONObject("request")
-        val response = when (request.optString("op")) {
-            "HELLO", "SNAPSHOT", in playbackOps -> try {
-                player.call(request)
-            } catch (e: IllegalStateException) {
-                playerError(e.message ?: "Odtwarzacz niedostępny.")
-            } catch (_: Exception) {
-                playerError("Morphe nie odpowiada. Sprawdź stan Jam i parowanie.")
+        val response = try {
+            synchronized(player) {
+                when (request.optString("op")) {
+                    "HELLO", "SNAPSHOT", in playbackOps -> player.call(request)
+                    "PLAY_VIDEO" -> playVideo(request)
+                    else -> playerError("Nieobsługiwana operacja.")
+                }
             }
-            else -> playerError("Nieobsługiwana operacja.")
+        } catch (e: IllegalArgumentException) {
+            playerError(e.message ?: "Nieprawidłowe polecenie.")
+        } catch (e: IllegalStateException) {
+            playerError(e.message ?: "Odtwarzacz niedostępny.")
+        } catch (_: Exception) {
+            playerError("Morphe nie odpowiada. Sprawdź stan Jam i parowanie.")
         }
         DataOutputStream(socket.outputStream).writeJson(response, MAX_RESPONSE)
+    }
+
+    private fun playVideo(request: JSONObject): JSONObject {
+        val videoId = request.getString("videoId")
+        require(youtubeVideoId.matches(videoId)) { "Nieprawidłowy identyfikator utworu." }
+        val commandId = request.getString("id")
+        require(UUID.fromString(commandId).toString() == commandId) { "Nieprawidłowe polecenie." }
+
+        val before = player.call(JSONObject().put("op", "SNAPSHOT"))
+        if (!before.optBoolean("ok")) return before
+        val existing = matchingTracks(before, videoId)
+        val track = existing.firstOrNull { it.optBoolean("current") } ?: existing.firstOrNull()
+        val itemId = if (track != null) {
+            track.getString("id")
+        } else {
+            // Different IDs let the bridge deduplicate the separate queue and playback commands.
+            val queueId = UUID.nameUUIDFromBytes("connect-add:$commandId".toByteArray()).toString()
+            val added = player.call(
+                JSONObject().put("op", "PLAY_NEXT").put("videoId", videoId).put("id", queueId)
+            )
+            if (!added.optBoolean("ok")) return added
+            val inserted = matchingTracks(added, videoId).singleOrNull()
+                ?: return playerError("Nie udało się wskazać dodanego utworu na Note 4.")
+            inserted.getString("id")
+        }
+        val result = player.call(
+            JSONObject().put("op", "PLAY").put("id", commandId)
+                .put("videoId", videoId).put("item", itemId)
+        )
+        if (!result.optBoolean("ok")) return result
+        return JSONObject().put("ok", true).put("videoId", videoId)
+    }
+
+    private fun matchingTracks(snapshot: JSONObject, videoId: String): List<JSONObject> {
+        val rows = snapshot.getJSONArray("items")
+        return (0 until rows.length()).map(rows::getJSONObject).filter { it.optString("videoId") == videoId }
     }
 
     private fun notification(): Notification {

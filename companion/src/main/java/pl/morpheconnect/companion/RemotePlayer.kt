@@ -6,6 +6,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.util.UUID
 import javax.net.ssl.SSLSocket
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +44,15 @@ internal class RemotePlayer(private val context: Context) {
         else -> playerError("Nieobsługiwana operacja.")
     }
 
+    fun playVideo(videoId: String): JSONObject {
+        require(youtubeVideoId.matches(videoId)) { "Nieprawidłowy identyfikator utworu." }
+        return selectedCall(
+            JSONObject().put("op", "PLAY_VIDEO").put("videoId", videoId)
+                .put("id", UUID.randomUUID().toString()),
+            timeoutMs = 60000
+        )
+    }
+
     private fun list(): JSONObject {
         check(context.wifiNetwork() != null) { "Połącz telefon z Wi-Fi." }
         players = discovery.scan().associateBy { it.id }
@@ -72,12 +82,12 @@ internal class RemotePlayer(private val context: Context) {
         return hello
     }
 
-    private fun selectedCall(command: JSONObject): JSONObject {
-        val id = checkNotNull(prefs.getString("selected", null)) { "Wybierz odtwarzacz Wi-Fi." }
+    private fun selectedCall(command: JSONObject, timeoutMs: Int = 25000): JSONObject {
+        val id = checkNotNull(prefs.getString("selected", null)) { "Wybierz Note 4 w Morphe → Sterowanie Jam → Odtwarzacz Wi-Fi." }
         val code = PlayerCode.parse(checkNotNull(prefs.getString("code.$id", null)))
         val address = endpoint ?: resolve(id).also { endpoint = it }
         return try {
-            exchange(address, code, command)
+            exchange(address, code, command, timeoutMs)
         } catch (_: IOException) {
             endpoint = null
             playerError("Brak odpowiedzi od odtwarzacza. Odśwież jego stan.")
@@ -92,7 +102,12 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun exchange(target: NsdServiceInfo, code: PlayerCode, request: JSONObject): JSONObject {
+    private fun exchange(
+        target: NsdServiceInfo,
+        code: PlayerCode,
+        request: JSONObject,
+        timeoutMs: Int = 25000
+    ): JSONObject {
         val wifi = checkNotNull(context.wifiNetwork()) { "Połącz telefon z Wi-Fi." }
         val host = checkNotNull(target.host) { "Odtwarzacz nie ma adresu sieciowego." }
         val tls = PlayerIdentity.client(code.pin)
@@ -104,7 +119,7 @@ internal class RemotePlayer(private val context: Context) {
                     it == "TLSv1.2" || it == "TLSv1.3"
                 }.toTypedArray()
                 secure.startHandshake()
-                secure.soTimeout = 25000
+                secure.soTimeout = timeoutMs
                 DataOutputStream(secure.outputStream).writeJson(
                     JSONObject().put("version", 1).put("token", code.token).put("request", request), MAX_REQUEST
                 )

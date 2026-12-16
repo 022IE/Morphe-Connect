@@ -22,6 +22,7 @@ import org.json.JSONObject
 internal const val SERVICE_TYPE = "_morpheconnect._tcp."
 internal const val MAX_REQUEST = 32768
 internal const val MAX_RESPONSE = 768 * 1024
+internal val youtubeVideoId = Regex("[A-Za-z0-9_-]{11}")
 internal val playbackOps = setOf("PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS")
 private val base64 = Base64.getUrlEncoder().withoutPadding()
 private val proofFormat = Regex("[A-Za-z0-9_-]{43}")
