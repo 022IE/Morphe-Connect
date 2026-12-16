@@ -37,6 +37,7 @@ internal class RemotePlayer(private val context: Context) {
         }
         "VIEW" -> view()
         "LAN_SNAPSHOT" -> selectedCall(JSONObject().put("op", "SNAPSHOT"))
+        "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP" -> selectedCall(request)
         "VOLUME_ADJUST" -> {
             require(request.getString("player") == prefs.getString("selected", null)) { "Player selection changed." }
             selectedCall(request, timeoutMs = 4000)
