@@ -1,8 +1,8 @@
 {
-  "name": "Morphe Connect 0.6",
-  "created_at": "2026-12-16T19:46:00",
-  "description": "Morphe Connect 0.6.1 (experimental). Fix NativeQueueList listener ABI. Ed25519 signed bundle. Companion 0.6 required.",
-  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.6.1/patches-2.5.0.mpp",
-  "version": "2.5.0",
+  "name": "Morphe Connect 0.7",
+  "created_at": "2026-12-16T20:15:00",
+  "description": "Experimental 0.7: Wi-Fi volume keys and direct Cast player picker. Companion 0.7 required.",
+  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.7/patches-2.5.1.mpp",
+  "version": "2.5.1",
   "public_key": "ryZyFgryNVPjir7Y7XQAqzNWEHVSpEKa4SOHJh5Ywnc="
 }
