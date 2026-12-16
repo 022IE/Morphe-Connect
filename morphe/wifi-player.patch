@@ -371,21 +371,6 @@ index 14f455a..e23926d 100644
                          ) stateEpoch.incrementAndGet();
                          if ("JOIN".equals(operation)) joining = false;
                          if (response.has("session")) publish(response);
-diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java
-index 00ad28b..bea9fae 100644
---- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java
-+++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeQueueList.java
-@@ -52,6 +52,9 @@ public final class NativeQueueList extends AbstractList<Object> {
-     // applying an optimistic edit. That native list notifies its own listeners;
-     // this backing list must not send a second notification for the same update.
-     @SuppressWarnings("EmptyMethod")
--    public void addListener() {}
-+    public void addListener(Object listener) {}
-+
-+    @SuppressWarnings("EmptyMethod")
-+    public void removeListener(Object listener) {}
- 
- }
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
 index 865ac92..7c7d109 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
@@ -455,3 +440,18 @@ index 865ac92..7c7d109 100644
      public static boolean isPlayback(byte[] data) {
          try {
              return (
+diff --git a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt
+index f8520cd..62bd304 100644
+--- a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt
++++ b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt
+@@ -399,8 +399,8 @@ private fun installNativeQueueListAdapter(storage: QueueStorageAbi) {
+     val nativeList = mutableClassDefBy(NATIVE_LIST)
+     listOf(
+         storage.laneMove to "invoke-virtual {p0, p1, p2}, $NATIVE_LIST->move(II)V",
+-        storage.attachListener to "invoke-virtual {p0, p1}, $NATIVE_LIST->addListener(Ljava/lang/Object;)V",
+-        storage.detachListener to "invoke-virtual {p0, p1}, $NATIVE_LIST->removeListener(Ljava/lang/Object;)V",
++        storage.attachListener to "",
++        storage.detachListener to "",
+     ).forEach { (native, call) ->
+         nativeList.addPatchInterface(
+             storage.laneType,
