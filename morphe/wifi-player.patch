@@ -1,3 +1,15 @@
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/CrossfadePatch.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/CrossfadePatch.java
+index db03b18..8dcf5ce 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/CrossfadePatch.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/CrossfadePatch.java
+@@ -1825,6 +1825,7 @@ public class CrossfadePatch {
+      * Injection point. Returns true to hold back the cast button click while the disclaimer shows.
+      */
+     public static boolean onCastButtonClick(View castButton) {
++        if (app.morphe.extension.music.patches.jam.JamUI.onLanCastClick(castButton)) return true;
+         if (castDisclaimerBypass) return false;
+         try {
+             if (!CROSSFADE_ENABLED || isCrossfadePaused || !Settings.CROSSFADE_CAST_DISCLAIMER.get()) {
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
 index f44df6f..12cb5f4 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
@@ -35,10 +47,10 @@ index f44df6f..12cb5f4 100644
  
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
 new file mode 100644
-index 0000000..fff232f
+index 0000000..de4140e
 --- /dev/null
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,176 @@
 +package app.morphe.extension.music.patches.jam;
 +
 +import android.app.Activity;
@@ -57,6 +69,10 @@ index 0000000..fff232f
 +    private JamLanPlayer() {}
 +
 +    static void choose(Activity activity) {
++        choose(activity, false);
++    }
++
++    static void choose(Activity activity, boolean direct) {
 +        JamUI.call(activity, JamUI.command("LAN_LIST"), response -> {
 +            if (!usable(activity) || !check(response)) return;
 +            JSONArray players = response.optJSONArray("players");
@@ -74,20 +90,23 @@ index 0000000..fff232f
 +            JamUI.choiceDialog(activity, "Wybierz odtwarzacz", labels.toArray(new String[0]), index -> {
 +                if (index == 0) {
 +                    JamUI.call(activity, JamUI.command("LAN_LOCAL"), result -> {
-+                        if (usable(activity) && check(result)) JamUI.open(activity);
++                        if (usable(activity) && check(result)) {
++                            if (direct) Utils.showToastLong("Odtwarzacz: Ten telefon");
++                            else JamUI.open(activity);
++                        }
 +                    });
 +                } else if (index == labels.size() - 1) {
-+                    choose(activity);
++                    choose(activity, direct);
 +                } else {
 +                    JSONObject player = players.optJSONObject(index - 1);
-+                    if (player.optBoolean("paired")) connect(activity, player, "");
-+                    else enterCode(activity, player);
++                    if (player.optBoolean("paired")) connect(activity, player, "", direct);
++                    else enterCode(activity, player, direct);
 +                }
 +            }).show();
 +        });
 +    }
 +
-+    private static void enterCode(Activity activity, JSONObject player) {
++    private static void enterCode(Activity activity, JSONObject player, boolean direct) {
 +        EditText code = CustomDialog.createEditText(activity);
 +        code.setSingleLine(true);
 +        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
@@ -95,18 +114,20 @@ index 0000000..fff232f
 +        code.setHint("Kod z Companiona odtwarzacza");
 +        CustomDialog dialog = JamUI.createDialog(activity, player.optString("name"), null, code, "Anuluj");
 +        JamUI.addDialogButton(dialog, "Połącz", true, () ->
-+                connect(activity, player, code.getText().toString().trim()));
++                connect(activity, player, code.getText().toString().trim(), direct));
 +        dialog.getDialog().show();
 +    }
 +
-+    private static void connect(Activity activity, JSONObject player, String code) {
++    private static void connect(Activity activity, JSONObject player, String code, boolean direct) {
 +        JSONObject request = JamUI.command("LAN_SELECT");
 +        put(request, "player", player.optString("id"));
 +        put(request, "code", code);
 +        JamUI.call(activity, request, response -> {
 +            if (!usable(activity)) return;
-+            if (check(response)) snapshot(activity, player.optString("name"));
-+            else if (code.isEmpty()) enterCode(activity, player);
++            if (check(response)) {
++                if (direct) Utils.showToastLong("Odtwarzacz: " + player.optString("name"));
++                else snapshot(activity, player.optString("name"));
++            } else if (code.isEmpty()) enterCode(activity, player, direct);
 +        });
 +    }
 +
@@ -451,7 +472,7 @@ index 5b002f2..3de8fd2 100644
          Router r = hostRouter();
          if (r == null) throw new IllegalStateException(
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
-index 14f455a..624261b 100644
+index 14f455a..d349dea 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
 @@ -76,7 +76,14 @@ public final class JamUI {
@@ -483,7 +504,31 @@ index 14f455a..624261b 100644
          if (
                  session != null && !"Participant".equals(session.optString("role"))
          ) {
-@@ -213,6 +227,9 @@ public final class JamUI {
+@@ -204,6 +218,23 @@ public final class JamUI {
+         return Utils.getActivity();
+     }
+ 
++    /** Replace the native Cast picker while the Jam Wi-Fi extension is enabled. */
++    public static boolean showLanCastButton(boolean available) {
++        return available || ENABLED;
++    }
++
++    public static boolean onLanCastClick(View button) {
++        if (!ENABLED) return false;
++        Activity a = activity(button.getContext());
++        if (a == null || a.isFinishing() || a.isDestroyed()) return false;
++        if (capability(a).isEmpty()) {
++            open(a);
++        } else {
++            JamLanPlayer.choose(a, true);
++        }
++        return true;
++    }
++
+     public static boolean enabled() {
+         return ENABLED;
+     }
+@@ -213,6 +244,9 @@ public final class JamUI {
          Utils.runOnMainThread(() -> {
              try {
                  application = a.getApplicationContext();
@@ -493,7 +538,7 @@ index 14f455a..624261b 100644
                  if (!capability(a).isEmpty()) {
                      bind(a);
                      ensurePolling();
-@@ -241,6 +258,7 @@ public final class JamUI {
+@@ -241,6 +275,7 @@ public final class JamUI {
      }
  
      private static boolean sessionActive() {
@@ -501,7 +546,7 @@ index 14f455a..624261b 100644
          JSONObject session = latest.optJSONObject("session");
          String role =
                  session == null ? "Idle" : session.optString("role", "Idle");
-@@ -394,7 +412,8 @@ public final class JamUI {
+@@ -394,7 +429,8 @@ public final class JamUI {
          if (
                  "JOIN".equals(operation) ||
                          "END".equals(operation) ||
@@ -511,7 +556,7 @@ index 14f455a..624261b 100644
          ) {
              stateEpoch.incrementAndGet();
              joining = "JOIN".equals(operation);
-@@ -441,7 +460,8 @@ public final class JamUI {
+@@ -441,7 +477,8 @@ public final class JamUI {
                          if (
                                  "JOIN".equals(operation) ||
                                          "HOST".equals(operation) ||
@@ -590,6 +635,18 @@ index 865ac92..7c7d109 100644
      public static boolean isPlayback(byte[] data) {
          try {
              return (
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java
+index 48b47dd..ca01919 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java
+@@ -47,6 +47,7 @@ public final class SonosCastPatch {
+      * @return If the click was handled and the Cast dialog of the app must not open.
+      */
+     public static boolean onCastButtonClick(View castButton) {
++        if (app.morphe.extension.music.patches.jam.JamUI.onLanCastClick(castButton)) return true;
+         try {
+             if (!showsSpeakerSheetOnClick()) {
+                 return false;
 diff --git a/gradle.properties b/gradle.properties
 index e665ceb..0a1775e 100644
 --- a/gradle.properties
@@ -615,3 +672,47 @@ index f8520cd..62bd304 100644
      ).forEach { (native, call) ->
          nativeList.addPatchInterface(
              storage.laneType,
+diff --git a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt
+index 21c870e..db84268 100644
+--- a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt
++++ b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt
+@@ -17,6 +17,9 @@ import app.morphe.patches.music.misc.settings.PreferenceScreen
+ import app.morphe.patches.music.misc.settings.settingsPatch
+ import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
+ import app.morphe.patches.music.shared.MusicActivityOnCreateFingerprint
++import app.morphe.patches.music.shared.MdxMediaRouteButtonPerformClickFingerprint
++import app.morphe.patches.music.interaction.sonos.MediaRouteButtonControllerUpdateFingerprint
++import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
+ import app.morphe.patches.music.video.information.musicVideoInformationPatch
+ import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
+ import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference
+@@ -90,6 +93,29 @@ val jamQueueSharingPatch = patch(
+             "invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->install(Landroid/app/Activity;)V",
+         )
+ 
++        // The native Cast icon stays visible even when no Google Cast receiver exists.
++        MediaRouteButtonControllerUpdateFingerprint.let {
++            val available = it.instructionMatches[1].getInstruction<OneRegisterInstruction>().registerA
++            it.method.addInstructionsAtControlFlowLabel(
++                it.instructionMatches[2].index,
++                """
++                    invoke-static { v$available }, $EXTENSION_CLASS->showLanCastButton(Z)Z
++                    move-result v$available
++                """
++            )
++        }
++        MdxMediaRouteButtonPerformClickFingerprint.method.addInstructions(
++            0,
++            """
++                invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->onLanCastClick(Landroid/view/View;)Z
++                move-result v0
++                if-eqz v0, :original_cast
++                return v0
++                :original_cast
++                nop
++            """
++        )
++
+         BottomSheetPeekHeightFingerprint.let {
+             it.method.apply {
+                 val index = it.instructionMatches.last().index
