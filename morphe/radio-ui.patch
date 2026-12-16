@@ -2,7 +2,7 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/j
 new file mode 100644
 --- /dev/null
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,299 @@
 +package app.morphe.extension.music.patches.jam;
 +
 +import android.app.Activity;
@@ -12,6 +12,9 @@ new file mode 100644
 +import android.graphics.Color;
 +import android.graphics.drawable.GradientDrawable;
 +import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.ViewGroup;
++import android.view.accessibility.AccessibilityNodeInfo;
 +import android.widget.ImageView;
 +import android.widget.LinearLayout;
 +import android.widget.ScrollView;
@@ -73,6 +76,73 @@ new file mode 100644
 +
 +    public static boolean navigationEnabled() { return JamUI.enabled(); }
 +
++    private static boolean isRadioTab(View view) {
++        if (view instanceof TextView && "Radio".contentEquals(((TextView) view).getText())) return true;
++        if ("Radio".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) return true;
++        if (view instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) view;
++            for (int i = 0; i < group.getChildCount(); i++)
++                if (isRadioTab(group.getChildAt(i))) return true;
++        }
++        return false;
++    }
++
++    private static void interceptTab(View view) {
++        view.setOnClickListener(v -> openFromNavigation(v.getContext()));
++        view.setOnTouchListener((v, event) -> {
++            int action = event.getActionMasked();
++            if (action == MotionEvent.ACTION_DOWN) v.setPressed(true);
++            if (action == MotionEvent.ACTION_UP) {
++                v.setPressed(false);
++                if (event.getX() >= 0 && event.getX() < v.getWidth() &&
++                        event.getY() >= 0 && event.getY() < v.getHeight())
++                    openFromNavigation(v.getContext());
++            }
++            if (action == MotionEvent.ACTION_CANCEL) v.setPressed(false);
++            return true;
++        });
++        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
++            @Override public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
++                if (action == AccessibilityNodeInfo.ACTION_CLICK) {
++                    openFromNavigation(host.getContext());
++                    return true;
++                }
++                return super.performAccessibilityAction(host, action, args);
++            }
++        });
++    }
++
++    public static boolean bindNavigation(View view, boolean radioIcon) {
++        if (!navigationEnabled() || view == null) return false;
++        boolean radio = radioIcon || isRadioTab(view);
++        if (radio) interceptTab(view);
++        // Native navigation installs its own click listener after the patch hook.
++        // Rebind after layout, and identify by the visible label if its enum differs.
++        view.post(() -> {
++            if (isRadioTab(view) || radioIcon && view.getParent() != null) interceptTab(view);
++        });
++        return radio;
++    }
++
++    static boolean interceptEndpoint(byte[] bytes) {
++        if (!navigationEnabled() || bytes == null) return false;
++        byte[] marker = "morphe_radio".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
++        // Exact length-delimited protobuf string; no native request for the synthetic browse ID.
++        for (int i = 1; i + marker.length <= bytes.length; i++) {
++            if ((bytes[i - 1] & 255) != marker.length) continue;
++            int j = 0;
++            while (j < marker.length && bytes[i + j] == marker[j]) j++;
++            if (j == marker.length) {
++                JamUI.main.post(() -> {
++                    Activity activity = JamUI.activity(null);
++                    if (activity != null && usable(activity)) open(activity);
++                });
++                return true;
++            }
++        }
++        return false;
++    }
++
 +    public static void openFromNavigation(Context context) {
 +        Activity a = JamUI.activity(context);
 +        if (a == null || !usable(a)) return;
@@ -98,12 +168,10 @@ new file mode 100644
 +        }
 +        String selected = radio == null ? "" : radio.optString("station");
 +        String phase = radio == null ? "" : radio.optString("phase");
-+        ScrollView scroll = new ScrollView(activity);
 +        LinearLayout content = new LinearLayout(activity);
 +        content.setOrientation(LinearLayout.VERTICAL);
 +        content.setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6));
-+        scroll.addView(content);
-+        CustomDialog builder = JamUI.createDialog(activity, "Radio internetowe", null, scroll, "Zamknij");
++        CustomDialog builder = JamUI.createDialog(activity, "Radio internetowe", null, content, "Zamknij");
 +        Dialog dialog = builder.getDialog();
 +
 +        LinearLayout row = null;
@@ -295,7 +363,16 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/j
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
-@@ -205,8 +205,9 @@
+@@ -125,7 +125,8 @@
+             Object map,
+             byte[] bytes
+     ) {
+         capture(owner);
++        if (JamRadio.interceptEndpoint(bytes)) return true;
+         if (JamUI.lanSelected() && QueueCommand.isLanPlayback(bytes)) {
+             try {
+                 byte[] endpointBytes = QueueCommand.forwardWatch(bytes);
+@@ -205,8 +206,9 @@
          }
      }
  
@@ -344,7 +421,7 @@ diff --git a/gradle.properties b/gradle.properties
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.2
-+version = 2.5.5
++version = 2.5.6
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java
 new file mode 100644
 --- /dev/null
@@ -414,36 +491,12 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/N
                      str(SETTINGS_LABEL_STRING_NAME), YTIconType.SETTINGS_VALUE));
              return newButtons;
          } catch (Exception ex) {
-@@ -134,6 +150,32 @@
+@@ -134,6 +150,8 @@
       */
      @SuppressLint("ClickableViewAccessibility")
      public static void setNavigationSettingsButton(View view) {
-+        if (app.morphe.extension.music.patches.jam.JamRadio.navigationEnabled()
-+                && YTIconType.BROADCAST.name().equals(lastYTNavigationEnumName)) {
-+            view.setOnClickListener(v -> app.morphe.extension.music.patches.jam.JamRadio.openFromNavigation(v.getContext()));
-+            view.setOnTouchListener((v, event) -> {
-+                int action = event.getActionMasked();
-+                if (action == MotionEvent.ACTION_DOWN) v.setPressed(true);
-+                if (action == MotionEvent.ACTION_UP) {
-+                    v.setPressed(false);
-+                    if (event.getX() >= 0 && event.getX() < v.getWidth() &&
-+                            event.getY() >= 0 && event.getY() < v.getHeight()) v.performClick();
-+                }
-+                if (action == MotionEvent.ACTION_CANCEL) v.setPressed(false);
-+                return true;
-+            });
-+            view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-+                @Override
-+                public boolean performAccessibilityAction(@NonNull View host, int action, @Nullable Bundle args) {
-+                    if (action == AccessibilityNodeInfo.ACTION_CLICK) {
-+                        app.morphe.extension.music.patches.jam.JamRadio.openFromNavigation(host.getContext());
-+                        return true;
-+                    }
-+                    return super.performAccessibilityAction(host, action, args);
-+                }
-+            });
-+            return;
-+        }
++        if (app.morphe.extension.music.patches.jam.JamRadio.bindNavigation(view,
++                YTIconType.BROADCAST.name().equals(lastYTNavigationEnumName))) return;
          if (!SHOW_NAVIGATION_BAR_SETTINGS_BUTTON || !YTIconType.SETTINGS.name().equals(lastYTNavigationEnumName)) {
              return;
          }
