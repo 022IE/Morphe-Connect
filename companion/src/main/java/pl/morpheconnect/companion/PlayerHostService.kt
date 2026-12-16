@@ -153,7 +153,8 @@ internal class PlayerHostService : Service() {
                         require(raw.matches(Regex("[A-Za-z0-9+/]+={0,2}"))) { "Nieprawidłowe polecenie." }
                         player.call(request)
                     }
-                    "HELLO", "SNAPSHOT", in playbackOps -> player.call(request)
+                    "HELLO", "SNAPSHOT" -> player.call(request).put("hostVolume", volumeState())
+                    in playbackOps -> player.call(request)
                     "PLAY_VIDEO" -> playVideo(request)
                     else -> playerError("Nieobsługiwana operacja.")
                 }
@@ -166,6 +167,14 @@ internal class PlayerHostService : Service() {
             playerError("Morphe nie odpowiada. Sprawdź stan Jam i parowanie.")
         }
         DataOutputStream(socket.outputStream).writeJson(response, MAX_RESPONSE)
+    }
+
+    private fun volumeState(): JSONObject {
+        val audio = getSystemService(AudioManager::class.java)
+        val stream = AudioManager.STREAM_MUSIC
+        return JSONObject().put("volume", audio.getStreamVolume(stream))
+            .put("minimum", if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0)
+            .put("maximum", audio.getStreamMaxVolume(stream))
     }
 
     private fun adjustVolume(request: JSONObject): JSONObject {

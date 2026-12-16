@@ -45,6 +45,18 @@ index f44df6f..12cb5f4 100644
                  case "SKIP_NEXT", "SKIP_PREVIOUS" -> {
                      snapshot(); // Validate the host's local queue before controlling playback.
  
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+index 2fec4e4..cb2c263 100644
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+@@ -84,6 +84,7 @@ public final class JamClock {
+             if (controller != null) controller.unregisterCallback(
+                     localPlayback
+             );
++            JamLanVolume.capture(session);
+             controller = session.getController();
+             controller.registerCallback(localPlayback, JamUI.main);
+             silenceLocalPlayer(controller.getPlaybackState());
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
 new file mode 100644
 index 0000000..de4140e
@@ -229,36 +241,36 @@ index 0000000..de4140e
 +}
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanVolume.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanVolume.java
 new file mode 100644
-index 0000000..b864ab5
+index 0000000..fe9730d
 --- /dev/null
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanVolume.java
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,155 @@
 +package app.morphe.extension.music.patches.jam;
 +
 +import android.app.Activity;
 +import android.app.Application;
++import android.media.AudioAttributes;
++import android.media.AudioManager;
++import android.media.VolumeProvider;
++import android.media.session.MediaSession;
 +import android.os.Bundle;
-+import android.view.KeyEvent;
-+import android.view.Window;
-+import android.widget.Toast;
-+import java.lang.reflect.Proxy;
-+import java.lang.reflect.InvocationTargetException;
 +import java.lang.ref.WeakReference;
 +import org.json.JSONObject;
 +
-+/** Redirect physical volume keys only in the foreground music activity while a LAN host is selected. */
++/** Use Android media-session remote volume, including keys handled by the system before the activity. */
 +final class JamLanVolume {
 +    private static boolean registered;
 +    private static Class<?> musicActivity;
 +    private static WeakReference<Activity> foreground = new WeakReference<>(null);
-+    private static int pending;
++    private static MediaSession session;
++    private static VolumeProvider provider;
 +    private static String target = "";
++    private static int pending;
 +    private static boolean sending;
-+    private static long sequence;
-+    private static Toast notice;
++    private static long epoch;
++    private static int minimum, maximum = 15, volume;
 +    private static boolean scheduled;
 +    private static final Runnable flushTask = () -> { scheduled = false; flush(); };
-+
 +    private JamLanVolume() {}
 +
 +    static void install(Activity activity) {
@@ -269,16 +281,12 @@ index 0000000..b864ab5
 +            @Override public void onActivityResumed(Activity a) {
 +                if (a.getClass() != musicActivity) return;
 +                foreground = new WeakReference<>(a);
-+                JamUI.main.post(() -> {
-+                    if (foreground.get() == a && !a.isDestroyed()) wrap(a);
-+                });
++                JamUI.main.post(JamLanVolume::refresh);
 +            }
 +            @Override public void onActivityPaused(Activity a) {
 +                if (foreground.get() == a) {
 +                    foreground.clear();
-+                    pending = 0;
-+                    JamUI.main.removeCallbacks(flushTask);
-+                    scheduled = false;
++                    refresh();
 +                }
 +            }
 +            @Override public void onActivityCreated(Activity a, Bundle b) {}
@@ -289,89 +297,105 @@ index 0000000..b864ab5
 +        });
 +    }
 +
-+    private static void wrap(Activity activity) {
-+        try {
-+            Window window = activity.getWindow();
-+            Window.Callback original = window.getCallback();
-+            if (original == null) return;
-+            if (Proxy.isProxyClass(original.getClass())
-+                    && Proxy.getInvocationHandler(original) instanceof KeyCallback) return;
-+            window.setCallback((Window.Callback) Proxy.newProxyInstance(
-+                    JamLanVolume.class.getClassLoader(), new Class<?>[] { Window.Callback.class },
-+                    new KeyCallback(activity, original)));
-+        } catch (RuntimeException error) {
-+            app.morphe.extension.shared.Logger.printInfo(() -> "LAN volume callback unavailable", error);
++    static void capture(MediaSession s) {
++        if (s == session) return;
++        restore();
++        session = s;
++        refresh();
++    }
++
++    private static String selected() {
++        Activity a = foreground.get();
++        JSONObject state = JamUI.latest.optJSONObject("session");
++        if (a == null || a.isDestroyed() || !JamUI.lanSelected() || state == null) return "";
++        return state.optString("id");
++    }
++
++    private static void restore() {
++        if (provider != null && session != null) {
++            try {
++                session.setPlaybackToLocal(new AudioAttributes.Builder()
++                        .setUsage(AudioAttributes.USAGE_MEDIA)
++                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
++            } catch (RuntimeException ignored) {}
++        }
++        provider = null;
++        pending = 0;
++        sending = false;
++        scheduled = false;
++        epoch++;
++        target = "";
++        JamUI.main.removeCallbacks(flushTask);
++    }
++
++    static void refresh() {
++        String id = selected();
++        JSONObject info = JamUI.latest.optJSONObject("hostVolume");
++        if (session == null || id.isEmpty() || info == null) {
++            if (provider != null) restore();
++            return;
++        }
++        int min = info.optInt("minimum"), max = info.optInt("maximum", 15);
++        int current = info.optInt("volume");
++        if (max <= min || current < min || current > max) return;
++        if (provider == null || !id.equals(target) || min != minimum || max != maximum) {
++            restore();
++            target = id;
++            minimum = min;
++            maximum = max;
++            volume = current;
++            final String receiver = id;
++            provider = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, max - min, current - min) {
++                @Override public void onAdjustVolume(int direction) {
++                    if (direction == AudioManager.ADJUST_RAISE || direction == AudioManager.ADJUST_LOWER)
++                        JamUI.main.post(() -> enqueue(receiver, direction));
++                }
++            };
++            try {
++                session.setPlaybackToRemote(provider);
++                android.util.Log.i("MorpheConnectVolume", "Remote media volume enabled");
++            } catch (RuntimeException e) {
++                restore();
++                android.util.Log.w("MorpheConnectVolume", "Could not enable remote volume", e);
++            }
++        } else if (!sending && pending == 0) {
++            volume = current;
++            provider.setCurrentVolume(current - minimum);
 +        }
 +    }
 +
-+    private static final class KeyCallback implements java.lang.reflect.InvocationHandler {
-+        final Activity activity;
-+        final Window.Callback original;
-+        boolean upHeld, downHeld;
-+        KeyCallback(Activity a, Window.Callback callback) { activity = a; original = callback; }
-+        @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
-+            if ("dispatchKeyEvent".equals(method.getName()) && args != null && args.length == 1
-+                    && args[0] instanceof KeyEvent && intercept((KeyEvent) args[0])) return true;
-+            try { return method.invoke(original, args); }
-+            catch (InvocationTargetException e) { throw e.getCause(); }
-+        }
-+        private boolean intercept(KeyEvent event) {
-+            int key = event.getKeyCode();
-+            if (key != KeyEvent.KEYCODE_VOLUME_UP && key != KeyEvent.KEYCODE_VOLUME_DOWN) return false;
-+            boolean up = key == KeyEvent.KEYCODE_VOLUME_UP;
-+            if (event.getAction() == KeyEvent.ACTION_UP) {
-+                boolean held = up ? upHeld : downHeld;
-+                if (up) upHeld = false; else downHeld = false;
-+                return held;
-+            }
-+            if (event.getAction() != KeyEvent.ACTION_DOWN || foreground.get() != activity
-+                    || !activity.hasWindowFocus() || !JamUI.lanSelected()) return false;
-+            JSONObject session = JamUI.latest.optJSONObject("session");
-+            String id = session == null ? "" : session.optString("id");
-+            if (id.isEmpty()) return false;
-+            if (up) upHeld = true; else downHeld = true;
-+            if (!id.equals(target)) { pending = 0; target = id; }
-+            pending = Math.max(-15, Math.min(15, pending + (up ? 1 : -1)));
-+            if (!scheduled && !sending) {
-+                scheduled = true;
-+                JamUI.main.postDelayed(flushTask, 65);
-+            }
-+            return true;
++    private static void enqueue(String receiver, int delta) {
++        if (provider == null || !receiver.equals(selected()) || !receiver.equals(target)) return;
++        pending = Math.max(-15, Math.min(15, pending + delta));
++        if (!scheduled && !sending) {
++            scheduled = true;
++            JamUI.main.postDelayed(flushTask, 65);
 +        }
 +    }
 +
 +    private static void flush() {
 +        Activity a = foreground.get();
-+        if (sending || pending == 0) return;
-+        JSONObject session = JamUI.latest.optJSONObject("session");
-+        if (a == null || !a.hasWindowFocus() || !JamUI.lanSelected() || session == null
-+                || !target.equals(session.optString("id"))) { pending = 0; return; }
-+        int delta = pending;
-+        pending = 0;
++        if (sending || pending == 0 || provider == null || a == null || !target.equals(selected())) return;
 +        JSONObject request = JamUI.command("VOLUME_ADJUST");
-+        try { request.put("delta", delta).put("player", target); }
-+        catch (org.json.JSONException e) { return; }
++        try { request.put("delta", pending).put("player", target); }
++        catch (org.json.JSONException e) { pending = 0; return; }
++        pending = 0;
 +        sending = true;
-+        final long generation = ++sequence;
-+        // A lifecycle cancellation in JamUI may suppress its completion callback.
-+        JamUI.main.postDelayed(() -> { if (sending && generation == sequence) { sending = false; pending = 0; sequence++; } }, 12000);
++        long generation = ++epoch;
++        JamUI.main.postDelayed(() -> {
++            if (sending && generation == epoch) { sending = false; pending = 0; epoch++; }
++        }, 12000);
 +        JamUI.call(a, request, response -> {
-+            if (generation != sequence) return;
++            if (generation != epoch || provider == null) return;
 +            sending = false;
-+            Activity current = foreground.get();
-+            if (current != null && current.hasWindowFocus() && JamUI.lanSelected()) {
-+                String text;
-+                if (response.optBoolean("ok")) {
-+                    int min = response.optInt("minimum"), max = response.optInt("maximum");
-+                    int volume = response.optInt("volume");
-+                    int percent = max > min ? Math.round(100f * (volume - min) / (max - min)) : 0;
-+                    text = "Wi-Fi: " + percent + "%";
-+                } else text = response.optString("error", "Wi-Fi player unavailable");
-+                if (notice != null) notice.cancel();
-+                notice = Toast.makeText(current, text, Toast.LENGTH_SHORT);
-+                notice.show();
++            if (response.optBoolean("ok")) {
++                volume = response.optInt("volume", volume);
++                provider.setCurrentVolume(Math.max(0, Math.min(maximum - minimum, volume - minimum)));
++                android.util.Log.i("MorpheConnectVolume", "Host volume: " + volume + "/" + maximum);
++            } else {
++                pending = 0;
++                android.util.Log.w("MorpheConnectVolume", response.optString("error"));
 +            }
-+            if (!response.optBoolean("ok")) pending = 0;
 +            if (pending != 0) JamUI.main.post(flushTask);
 +        });
 +    }
@@ -472,7 +496,7 @@ index 5b002f2..3de8fd2 100644
          Router r = hostRouter();
          if (r == null) throw new IllegalStateException(
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
-index 14f455a..d349dea 100644
+index 14f455a..44e564d 100644
 --- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
 @@ -76,7 +76,14 @@ public final class JamUI {
@@ -490,7 +514,7 @@ index 14f455a..d349dea 100644
          String role = JamPanel.role(latest);
          return (
                  joining ||
-@@ -95,6 +102,13 @@ public final class JamUI {
+@@ -95,12 +102,20 @@ public final class JamUI {
      private static void publish(JSONObject value) {
          latest = value;
          JSONObject session = value.optJSONObject("session");
@@ -504,7 +528,14 @@ index 14f455a..d349dea 100644
          if (
                  session != null && !"Participant".equals(session.optString("role"))
          ) {
-@@ -204,6 +218,23 @@ public final class JamUI {
+             // Restore immediately even if the native queue bridge was recreated or is unavailable.
+             JamArtwork.clear();
+         }
++        JamLanVolume.refresh();
+         JamClock.accept(value);
+         JamMirror.accept(application, value);
+         notifyState();
+@@ -204,6 +219,23 @@ public final class JamUI {
          return Utils.getActivity();
      }
  
@@ -528,7 +559,7 @@ index 14f455a..d349dea 100644
      public static boolean enabled() {
          return ENABLED;
      }
-@@ -213,6 +244,9 @@ public final class JamUI {
+@@ -213,6 +245,9 @@ public final class JamUI {
          Utils.runOnMainThread(() -> {
              try {
                  application = a.getApplicationContext();
@@ -538,7 +569,7 @@ index 14f455a..d349dea 100644
                  if (!capability(a).isEmpty()) {
                      bind(a);
                      ensurePolling();
-@@ -241,6 +275,7 @@ public final class JamUI {
+@@ -241,6 +276,7 @@ public final class JamUI {
      }
  
      private static boolean sessionActive() {
@@ -546,7 +577,7 @@ index 14f455a..d349dea 100644
          JSONObject session = latest.optJSONObject("session");
          String role =
                  session == null ? "Idle" : session.optString("role", "Idle");
-@@ -394,7 +429,8 @@ public final class JamUI {
+@@ -394,7 +430,8 @@ public final class JamUI {
          if (
                  "JOIN".equals(operation) ||
                          "END".equals(operation) ||
@@ -556,7 +587,7 @@ index 14f455a..d349dea 100644
          ) {
              stateEpoch.incrementAndGet();
              joining = "JOIN".equals(operation);
-@@ -441,7 +477,8 @@ public final class JamUI {
+@@ -441,7 +478,8 @@ public final class JamUI {
                          if (
                                  "JOIN".equals(operation) ||
                                          "HOST".equals(operation) ||
@@ -648,7 +679,7 @@ index 48b47dd..ca01919 100644
              if (!showsSpeakerSheetOnClick()) {
                  return false;
 diff --git a/gradle.properties b/gradle.properties
-index e665ceb..0a1775e 100644
+index e665ceb..1854977 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -5,4 +5,4 @@ android.useAndroidX = true
@@ -656,7 +687,7 @@ index e665ceb..0a1775e 100644
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.0
-+version = 2.5.1
++version = 2.5.2
 diff --git a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt
 index f8520cd..62bd304 100644
 --- a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamBridgeInstaller.kt
