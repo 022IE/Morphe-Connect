@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -145,6 +146,7 @@ internal class PlayerHostService : Service() {
         val response = try {
             synchronized(player) {
                 when (request.optString("op")) {
+                    "VOLUME_ADJUST" -> adjustVolume(request)
                     "PLAY_ENDPOINT" -> {
                         val raw = request.getString("endpoint")
                         require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
@@ -164,6 +166,20 @@ internal class PlayerHostService : Service() {
             playerError("Morphe nie odpowiada. Sprawdź stan Jam i parowanie.")
         }
         DataOutputStream(socket.outputStream).writeJson(response, MAX_RESPONSE)
+    }
+
+    private fun adjustVolume(request: JSONObject): JSONObject {
+        val delta = request.get("delta")
+        require(delta is Int && delta in -15..15 && delta != 0) { "Invalid volume adjustment." }
+        val audio = getSystemService(AudioManager::class.java)
+        if (audio.isVolumeFixed) return playerError("Player volume is fixed.")
+        val stream = AudioManager.STREAM_MUSIC
+        val minimum = if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
+        val maximum = audio.getStreamMaxVolume(stream)
+        val current = audio.getStreamVolume(stream)
+        audio.setStreamVolume(stream, (current + delta).coerceIn(minimum, maximum), 0)
+        return JSONObject().put("ok", true).put("volume", audio.getStreamVolume(stream))
+            .put("minimum", minimum).put("maximum", maximum)
     }
 
     private fun playVideo(request: JSONObject): JSONObject {

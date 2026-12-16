@@ -37,6 +37,10 @@ internal class RemotePlayer(private val context: Context) {
         }
         "VIEW" -> view()
         "LAN_SNAPSHOT" -> selectedCall(JSONObject().put("op", "SNAPSHOT"))
+        "VOLUME_ADJUST" -> {
+            require(request.getString("player") == prefs.getString("selected", null)) { "Player selection changed." }
+            selectedCall(request, timeoutMs = 4000)
+        }
         "LAN_CONTROL" -> {
             val command = request.getJSONObject("command")
             require(command.getString("op") in playbackOps) { "Nieobsługiwane sterowanie." }

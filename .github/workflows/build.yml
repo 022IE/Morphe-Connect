@@ -104,7 +104,7 @@ jobs:
         run: |
           git apply --check ../morphe/wifi-player.patch
           git apply ../morphe/wifi-player.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.6" --no-daemon
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.7" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect

@@ -63,3 +63,7 @@ accounts. Host dispatch acknowledgement is not proof of actual playback.
 Both the controller and host require the updated Morphe patch and Companion 0.6.
 A portable JVM test verifies exact endpoint context and input validation; real
 device and multi-controller playback still require end-to-end testing.
+
+### Connect 0.7 (experimental)
+
+With a LAN player selected and Music in the foreground, the physical volume keys adjust the host media stream. In local mode and other apps the keys behave normally. Both devices require Companion 0.7; the controller also requires the updated patch. The on-screen message reports the actual host volume. Device tests are pending.
