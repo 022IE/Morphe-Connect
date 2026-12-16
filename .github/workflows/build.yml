@@ -1,7 +1,7 @@
 name: Build diagnostic APK
 on:
   push:
-    branches: [main]
+    branches: [main, codex/radio-in-mym]
   pull_request:
     paths:
       - 'app/**'
@@ -78,6 +78,8 @@ jobs:
         run: |
           git -C upstream apply --check "$PWD/morphe/wifi-player.patch"
           git -C upstream apply "$PWD/morphe/wifi-player.patch"
+          git -C upstream apply --check "$PWD/morphe/radio-ui.patch"
+          git -C upstream apply "$PWD/morphe/radio-ui.patch"
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
@@ -104,7 +106,9 @@ jobs:
         run: |
           git apply --check ../morphe/wifi-player.patch
           git apply ../morphe/wifi-player.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.8" --no-daemon
+          git apply --check ../morphe/radio-ui.patch
+          git apply ../morphe/radio-ui.patch
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.9 Radio" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect
