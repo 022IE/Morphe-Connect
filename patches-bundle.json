@@ -1,8 +1,8 @@
 {
-  "name": "Morphe Connect 0.14 Sleep Fade Recovery",
-  "created_at": "2026-12-17T16:31:00+01:00",
-  "description": "CAST panel, device names, event synchronization and heartbeat, scheduled volume limits, constrained playback transfer, Android MediaSession controls, Sleep Timer, SmartFade, optional SmartRecovery. MCC 0.14 required. Music transfer requires matching queues.",
-  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.14/patches-2.6.2.mpp",
-  "version": "2.6.2",
+  "name": "Morphe Connect 0.15 Relax Radio",
+  "created_at": "2026-12-17T21:35:00+01:00",
+  "description": "RELAX radio category, 11 new channels, scrollable radio tiles, Sleep Timer, SmartFade, optional SmartRecovery. Radio Art free streams may include ads. MCC 0.15 required.",
+  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.15/patches-2.6.3.mpp",
+  "version": "2.6.3",
   "public_key": "ryZyFgryNVPjir7Y7XQAqzNWEHVSpEKa4SOHJh5Ywnc="
 }
