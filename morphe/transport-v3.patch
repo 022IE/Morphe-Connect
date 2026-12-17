@@ -1,0 +1,891 @@
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+@@ -86,218 +86,228 @@
+             );
+             JamLanVolume.capture(session);
+             controller = session.getController();
+-            controller.registerCallback(localPlayback, JamUI.main);
+-            silenceLocalPlayer(controller.getPlaybackState());
+-        });
+-    }
+-
+-    private static void silenceLocalPlayer(PlaybackState state) {
+-        if (!participating || controller == null || state == null) return;
+-        int value = state.getState();
+-        if (
+-                value == PlaybackState.STATE_PLAYING ||
+-                        value == PlaybackState.STATE_BUFFERING ||
+-                        value == PlaybackState.STATE_CONNECTING
+-        ) controller.getTransportControls().pause();
+-    }
+-
+-    // Leaving restores the local UI, but never unexpectedly resumes local audio.
+-    static void participation(boolean active) {
+-        participating = active;
+-        if (active && controller != null) silenceLocalPlayer(
+-                controller.getPlaybackState()
+-        );
+-    }
+-
+-    /** YTM's MediaSession resolves this persistent ID in both native queue lanes. */
+-    static void playHost(long itemId) throws Exception {
+-        MediaController current = controller;
+-        if (current == null) throw new IllegalStateException(
+-                "Open the host player first"
+-        );
+-        PlaybackState state = current.getPlaybackState();
+-        if (state == null) throw new IllegalStateException(
+-                "Host player is not ready"
+-        );
+-        MediaController.TransportControls controls =
+-                current.getTransportControls();
+-        CompletableFuture<Void> playing = new CompletableFuture<>();
+-        Runnable confirm = new Runnable() {
+-            private boolean resumed;
+-
+-            @Override
+-            public void run() {
+-                if (playing.isDone()) return;
+-                if (controller != current) {
+-                    playing.completeExceptionally(
+-                            new IllegalStateException("Host player changed; retry")
+-                    );
+-                    return;
+-                }
+-                try {
+-                    PlaybackState next = current.getPlaybackState();
+-                    if (next != null && next.getActiveQueueItemId() == itemId) {
+-                        if (next.getState() == PlaybackState.STATE_PLAYING) {
+-                            playing.complete(null);
+-                            return;
+-                        }
+-                        if (
+-                                !resumed &&
+-                                        next.getState() == PlaybackState.STATE_PAUSED
+-                        ) {
+-                            resumed = true;
+-                            controls.play();
+-                        }
+-                    }
+-                    JamUI.main.postDelayed(this, 100);
+-                } catch (Exception error) {
+-                    playing.completeExceptionally(error);
+-                }
+-            }
+-        };
+-        // Never fall back to an enqueue endpoint. Wait off the native queue
+-        // executor so selection and MediaSession publication can finish.
+-        if (state.getActiveQueueItemId() != itemId) controls.skipToQueueItem(
+-                itemId
+-        );
+-        // Keep the callback on the handler used to cancel it in the finally block.
+-        JamUI.main.post(confirm);
+-        try {
+-            playing.get(8, TimeUnit.SECONDS);
+-        } catch (TimeoutException error) {
+-            throw new IllegalStateException(
+-                    "Host did not confirm playback; check the host player"
+-            );
+-        } finally {
+-            playing.cancel(false);
+-            JamUI.main.removeCallbacks(confirm);
+-        }
+-    }
+-
+-    /** Resolve skip behavior on the host; a guest's local player must never advance. */
+-    static void skipHost(boolean next) throws Exception {
+-        FutureTask<Void> task = new FutureTask<>(() -> {
+-            MediaController current = controller;
+-            if (current == null) throw new IllegalStateException(
+-                    "Open the host player first"
+-            );
+-            PlaybackState state = current.getPlaybackState();
+-            long action = next
+-                    ? PlaybackState.ACTION_SKIP_TO_NEXT
+-                    : PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+-            if (
+-                    state == null || (state.getActions() & action) == 0
+-            ) throw new IllegalStateException(
+-                    next
+-                            ? "The host cannot skip forward"
+-                            : "The host cannot skip backward"
+-            );
+-            if (next) current.getTransportControls().skipToNext();
+-            else current.getTransportControls().skipToPrevious();
+-            return null;
+-        });
+-        Utils.runOnMainThread(task);
+-        try {
+-            task.get(5, TimeUnit.SECONDS);
+-        } finally {
+-            task.cancel(false);
+-        }
+-    }
+-
+-    private static Bitmap exportedArtwork;
+-    private static String exportedArtworkData = "";
+-    private static String exportedArtworkVideo = "";
+-
+-    /** Use the host's actual player cover, not a padded video-thumbnail fallback. */
+-    static String artwork(String video) {
+-        MediaController current = controller;
+-        if (
+-                current == null || !video.equals(VideoInformation.getVideoId())
+-        ) return "";
+-        MediaMetadata metadata = current.getMetadata();
+-        if (metadata == null) return "";
+-        Bitmap bitmap = metadata.getBitmap(
+-                MediaMetadata.METADATA_KEY_ALBUM_ART
+-        );
+-        if (bitmap == null) bitmap = metadata.getBitmap(
+-                MediaMetadata.METADATA_KEY_ART
+-        );
+-        if (bitmap == null) bitmap = metadata.getBitmap(
+-                MediaMetadata.METADATA_KEY_DISPLAY_ICON
+-        );
+-        if (bitmap == null || bitmap.isRecycled()) return "";
+-        if (
+-                bitmap == exportedArtwork && video.equals(exportedArtworkVideo)
+-        ) return exportedArtworkData;
+-        try {
+-            int width = bitmap.getWidth(),
+-                    height = bitmap.getHeight();
+-            float scale = Math.min(1f, 512f / Math.max(width, height));
+-            Bitmap sized =
+-                    Bitmap.createScaledBitmap(
+-                            bitmap,
+-                            Math.max(1, Math.round(width * scale)),
+-                            Math.max(1, Math.round(height * scale)),
+-                            true
+-                    );
+-            ByteArrayOutputStream output =
+-                    new ByteArrayOutputStream();
+-            try {
+-                for (int quality = 85; quality >= 25; quality -= 20) {
+-                    output.reset();
+-                    if (
+-                            !sized.compress(
+-                                    Bitmap.CompressFormat.JPEG,
+-                                    quality,
+-                                    output
+-                            )
+-                    ) return "";
+-                    if (output.size() <= 128000) break;
+-                }
+-                if (output.size() > 128000) return "";
+-                exportedArtworkData = Base64.encodeToString(
+-                        output.toByteArray(),
+-                        Base64.NO_WRAP
+-                );
+-                exportedArtwork = bitmap;
+-                exportedArtworkVideo = video;
+-                return exportedArtworkData;
+-            } finally {
+-                if (sized != bitmap) sized.recycle();
+-            }
+-        } catch (Exception error) {
+-            Logger.printInfo(
+-                    () -> "Could not export host player artwork",
+-                    error
+-            );
+-            return "";
+-        }
+-    }
+-
+-    static JSONObject snapshot() throws Exception {
+-        MediaController c = controller;
+-        JSONObject out = new JSONObject()
+-                .put("generation", generation)
+-                .put("playbackControl", true)
+-                .put("sequence", ++serial)
+-                .put("sampledAt", SystemClock.elapsedRealtime())
+-                .put("videoId", VideoInformation.getVideoId());
+-        if (c == null) return out;
+-        PlaybackState state = c.getPlaybackState();
+-        MediaMetadata metadata = c.getMetadata();
+-        if (state == null || metadata == null) return out;
+-        long duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION),
+-                position = state.getPosition();
+-        boolean playing = state.getState() == PlaybackState.STATE_PLAYING;
+-        if (playing) position += (long) (Math.max(
+-                0,
+-                SystemClock.elapsedRealtime() - state.getLastPositionUpdateTime()
+-        ) * state.getPlaybackSpeed());
+-        return out
+-                .put("position", Math.max(0, Math.min(duration, position)))
+-                .put("duration", duration)
+-                .put("speed", state.getPlaybackSpeed())
+-                .put("playing", playing);
++            JamNativeModes.attach(controller);
++            controller.registerCallback(localPlayback, JamUI.main);
++            silenceLocalPlayer(controller.getPlaybackState());
++        });
++    }
++
++    private static void silenceLocalPlayer(PlaybackState state) {
++        if (!participating || controller == null || state == null) return;
++        int value = state.getState();
++        if (
++                value == PlaybackState.STATE_PLAYING ||
++                        value == PlaybackState.STATE_BUFFERING ||
++                        value == PlaybackState.STATE_CONNECTING
++        ) controller.getTransportControls().pause();
++    }
++
++    // Leaving restores the local UI, but never unexpectedly resumes local audio.
++    static void participation(boolean active) {
++        participating = active;
++        if (active && controller != null) silenceLocalPlayer(
++                controller.getPlaybackState()
++        );
++    }
++
++    /** YTM's MediaSession resolves this persistent ID in both native queue lanes. */
++    static void playHost(long itemId) throws Exception {
++        MediaController current = controller;
++        if (current == null) throw new IllegalStateException(
++                "Open the host player first"
++        );
++        PlaybackState state = current.getPlaybackState();
++        if (state == null) throw new IllegalStateException(
++                "Host player is not ready"
++        );
++        MediaController.TransportControls controls =
++                current.getTransportControls();
++        CompletableFuture<Void> playing = new CompletableFuture<>();
++        Runnable confirm = new Runnable() {
++            private boolean resumed;
++
++            @Override
++            public void run() {
++                if (playing.isDone()) return;
++                if (controller != current) {
++                    playing.completeExceptionally(
++                            new IllegalStateException("Host player changed; retry")
++                    );
++                    return;
++                }
++                try {
++                    PlaybackState next = current.getPlaybackState();
++                    if (next != null && next.getActiveQueueItemId() == itemId) {
++                        if (next.getState() == PlaybackState.STATE_PLAYING) {
++                            playing.complete(null);
++                            return;
++                        }
++                        if (
++                                !resumed &&
++                                        next.getState() == PlaybackState.STATE_PAUSED
++                        ) {
++                            resumed = true;
++                            controls.play();
++                        }
++                    }
++                    JamUI.main.postDelayed(this, 100);
++                } catch (Exception error) {
++                    playing.completeExceptionally(error);
++                }
++            }
++        };
++        // Never fall back to an enqueue endpoint. Wait off the native queue
++        // executor so selection and MediaSession publication can finish.
++        if (state.getActiveQueueItemId() != itemId) controls.skipToQueueItem(
++                itemId
++        );
++        // Keep the callback on the handler used to cancel it in the finally block.
++        JamUI.main.post(confirm);
++        try {
++            playing.get(8, TimeUnit.SECONDS);
++        } catch (TimeoutException error) {
++            throw new IllegalStateException(
++                    "Host did not confirm playback; check the host player"
++            );
++        } finally {
++            playing.cancel(false);
++            JamUI.main.removeCallbacks(confirm);
++        }
++    }
++
++    /** Resolve skip behavior on the host; a guest's local player must never advance. */
++    static void skipHost(boolean next) throws Exception {
++        FutureTask<Void> task = new FutureTask<>(() -> {
++            MediaController current = controller;
++            if (current == null) throw new IllegalStateException(
++                    "Open the host player first"
++            );
++            PlaybackState state = current.getPlaybackState();
++            long action = next
++                    ? PlaybackState.ACTION_SKIP_TO_NEXT
++                    : PlaybackState.ACTION_SKIP_TO_PREVIOUS;
++            if (
++                    state == null || (state.getActions() & action) == 0
++            ) throw new IllegalStateException(
++                    next
++                            ? "The host cannot skip forward"
++                            : "The host cannot skip backward"
++            );
++            if (next) current.getTransportControls().skipToNext();
++            else current.getTransportControls().skipToPrevious();
++            return null;
++        });
++        Utils.runOnMainThread(task);
++        try {
++            task.get(5, TimeUnit.SECONDS);
++        } finally {
++            task.cancel(false);
++        }
++    }
++
++    private static Bitmap exportedArtwork;
++    private static String exportedArtworkData = "";
++    private static String exportedArtworkVideo = "";
++
++    /** Use the host's actual player cover, not a padded video-thumbnail fallback. */
++    static String artwork(String video) {
++        MediaController current = controller;
++        if (
++                current == null || !video.equals(VideoInformation.getVideoId())
++        ) return "";
++        MediaMetadata metadata = current.getMetadata();
++        if (metadata == null) return "";
++        Bitmap bitmap = metadata.getBitmap(
++                MediaMetadata.METADATA_KEY_ALBUM_ART
++        );
++        if (bitmap == null) bitmap = metadata.getBitmap(
++                MediaMetadata.METADATA_KEY_ART
++        );
++        if (bitmap == null) bitmap = metadata.getBitmap(
++                MediaMetadata.METADATA_KEY_DISPLAY_ICON
++        );
++        if (bitmap == null || bitmap.isRecycled()) return "";
++        if (
++                bitmap == exportedArtwork && video.equals(exportedArtworkVideo)
++        ) return exportedArtworkData;
++        try {
++            int width = bitmap.getWidth(),
++                    height = bitmap.getHeight();
++            float scale = Math.min(1f, 512f / Math.max(width, height));
++            Bitmap sized =
++                    Bitmap.createScaledBitmap(
++                            bitmap,
++                            Math.max(1, Math.round(width * scale)),
++                            Math.max(1, Math.round(height * scale)),
++                            true
++                    );
++            ByteArrayOutputStream output =
++                    new ByteArrayOutputStream();
++            try {
++                for (int quality = 85; quality >= 25; quality -= 20) {
++                    output.reset();
++                    if (
++                            !sized.compress(
++                                    Bitmap.CompressFormat.JPEG,
++                                    quality,
++                                    output
++                            )
++                    ) return "";
++                    if (output.size() <= 128000) break;
++                }
++                if (output.size() > 128000) return "";
++                exportedArtworkData = Base64.encodeToString(
++                        output.toByteArray(),
++                        Base64.NO_WRAP
++                );
++                exportedArtwork = bitmap;
++                exportedArtworkVideo = video;
++                return exportedArtworkData;
++            } finally {
++                if (sized != bitmap) sized.recycle();
++            }
++        } catch (Exception error) {
++            Logger.printInfo(
++                    () -> "Could not export host player artwork",
++                    error
++            );
++            return "";
++        }
++    }
++
++    static JSONObject snapshot() throws Exception {
++        MediaController c = controller;
++        JSONObject out = new JSONObject()
++                .put("generation", generation)
++                .put("playbackControl", true)
++                .put("sequence", ++serial)
++                .put("sampledAt", SystemClock.elapsedRealtime())
++                .put("videoId", VideoInformation.getVideoId());
++        if (c == null) return out;
++        PlaybackState state = c.getPlaybackState();
++        MediaMetadata metadata = c.getMetadata();
++        if (state == null || metadata == null) return out;
++        long duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION),
++                position = state.getPosition();
++        boolean playing = state.getState() == PlaybackState.STATE_PLAYING;
++        if (playing) position += (long) (Math.max(
++                0,
++                SystemClock.elapsedRealtime() - state.getLastPositionUpdateTime()
++        ) * state.getPlaybackSpeed());
++        return out
++                .put("position", Math.max(0, Math.min(duration, position)))
++                .put("duration", duration)
++                .put("speed", state.getPlaybackSpeed())
++                .put("playing", playing)
++                .put("active", playing || state.getState() == PlaybackState.STATE_BUFFERING ||
++                        state.getState() == PlaybackState.STATE_CONNECTING)
++                .put("actions", state.getActions())
++                .put("modes", JamNativeModes.read(c,state));
++    }
++
++    static JSONObject setMode(JSONObject request) throws Exception {
++        if (JamUI.lanSelected()) return JamBridgeService.error("Host is a remote controller");
++        return JamNativeModes.set(controller, request);
+     }
+ 
+     static void accept(JSONObject view) {
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+@@ -218,6 +218,7 @@
+         if ("HELLO".equals(op)) return new JSONObject().put("ok", true);
+         if ("SNAPSHOT".equals(op)) return snapshot();
+         if ("SMART_VOLUME_NATIVE".equals(op)) return NativeSmartVolume.control(r);
++        if ("MODE_SET".equals(op)) return JamClock.setMode(r);
+         if ("LOCAL_MUSIC_STATE".equals(op)) return JamClock.localMusicState();
+         if ("LOCAL_MUSIC_TRANSPORT".equals(op)) return JamClock.localMusicTransport(r);
+         if (
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamNativeModes.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamNativeModes.java
+new file mode 100644
+--- /dev/null
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamNativeModes.java
+@@ -0,0 +1,85 @@
++package app.morphe.extension.music.patches.jam;
++
++import android.media.session.MediaController;
++import android.media.session.PlaybackState;
++import android.os.Bundle;
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.ResultReceiver;
++import android.os.SystemClock;
++import org.json.JSONObject;
++
++/** Stable MediaSessionCompat AIDL; publish only verified native state, never emulate modes. */
++final class JamNativeModes {
++    private static final String DESCRIPTOR = "android.support.v4.media.session.IMediaSession";
++    private static final String PREFIX = "android.support.v4.media.session.";
++    private static final long REPEAT = 1L << 18, SHUFFLE = 1L << 21;
++    private static volatile MediaController owner;
++    private static volatile IBinder extra;
++    private static long requestedAt = -30000;
++    private JamNativeModes() {}
++
++    static void attach(MediaController c) {
++        if(c==null)return;
++        if(owner==null || !owner.getSessionToken().equals(c.getSessionToken())) {
++            owner=c; extra=null; requestedAt=-30000;
++        }
++        if(extra!=null || SystemClock.elapsedRealtime()-requestedAt<10000)return;
++        requestedAt=SystemClock.elapsedRealtime();
++        try {
++            c.sendCommand(PREFIX+"command.GET_EXTRA_BINDER",null,new ResultReceiver(JamUI.main) {
++                @Override protected void onReceiveResult(int code, Bundle result) {
++                    if(owner==null || !owner.getSessionToken().equals(c.getSessionToken()) || result==null)return;
++                    try {
++                        IBinder binder=result.getBinder(PREFIX+"EXTRA_BINDER");
++                        if(binder!=null && DESCRIPTOR.equals(binder.getInterfaceDescriptor()))extra=binder;
++                    } catch(Exception ignored) {}
++                }
++            });
++        } catch(Exception ignored) {}
++    }
++
++    private static int get(IBinder binder,int offset) {
++        if(binder==null)return -1;
++        Parcel data=Parcel.obtain(),reply=Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            if(!binder.transact(IBinder.FIRST_CALL_TRANSACTION+offset,data,reply,0))return -1;
++            reply.readException();
++            int value=reply.readInt();
++            return value>=0&&value<=2?value:-1;
++        }catch(Exception e){return -1;}finally{data.recycle();reply.recycle();}
++    }
++
++    static JSONObject read(MediaController c,PlaybackState state) throws Exception {
++        JSONObject out=new JSONObject();
++        if(c==null || state==null)return out;
++        if(extra==null)JamUI.main.post(()->attach(c));
++        IBinder binder=extra;
++        int shuffle=get(binder,46),repeat=get(binder,36);
++        if(shuffle>=0)out.put("shuffle",shuffle).put("shuffleSupported",(state.getActions()&SHUFFLE)!=0);
++        if(repeat>=0)out.put("repeat",repeat).put("repeatSupported",(state.getActions()&REPEAT)!=0);
++        return out;
++    }
++
++    static JSONObject set(MediaController c,JSONObject request) throws Exception {
++        String mode=request.getString("mode");
++        int value=request.getInt("value");
++        if(!"shuffle".equals(mode)&&!"repeat".equals(mode))return JamBridgeService.error("Unknown mode");
++        if(value<0||value>("shuffle".equals(mode)?1:2))return JamBridgeService.error("Invalid mode");
++        JSONObject previous=read(c,c==null?null:c.getPlaybackState());
++        if(!previous.optBoolean(mode+"Supported"))return JamBridgeService.error("Native MYM mode unsupported");
++        if(previous.optInt(mode,-1)==value)return new JSONObject().put("ok",true).put("modes",previous);
++        String action="shuffle".equals(mode)?"SHUFFLE_MODE":"REPEAT_MODE";
++        Bundle args=new Bundle();
++        args.putInt(PREFIX+"action.ARGUMENT_"+action,value);
++        c.getTransportControls().sendCustomAction(PREFIX+"action.SET_"+action,args);
++        for(int i=0;i<20;i++) {
++            Thread.sleep(100);
++            if(owner==null||!owner.getSessionToken().equals(c.getSessionToken()))break;
++            JSONObject now=read(c,c.getPlaybackState());
++            if(now.optInt(mode,-1)==value)return new JSONObject().put("ok",true).put("modes",now);
++        }
++        return JamBridgeService.error("MYM did not confirm mode change");
++    }
++}
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamLanPlayer.java
+@@ -32,75 +32,133 @@
+             layout.addView(status);
+             android.widget.SeekBar volume = new android.widget.SeekBar(activity);
+             layout.addView(volume);
+-            CustomDialog ui = JamUI.createDialog(activity, "Odtwarzaj na", null, layout, "Zamknij");
+-            android.app.Dialog dialog = ui.getDialog();
+-            java.util.function.Consumer<JSONObject> observer = state -> {
+-                JSONObject session = state.optJSONObject("session");
+-                String id = session == null ? "" : session.optString("id");
+-                if (!selected.equals(id)) { volume.setEnabled(false); return; }
+-                String connection = state.optString("connection", selected.isEmpty() ? "local" : "connecting");
+-                JSONObject info = state.optJSONObject("hostVolume");
+-                String device = selected.isEmpty() ? "Ten telefon" : state.optString("deviceName", "Odtwarzacz Wi-Fi");
+-                String label = "connected".equals(connection) ? "Połączono" : "local".equals(connection) ? "Lokalnie" :
+-                        "connecting".equals(connection) ? "Łączenie…" : "Rozłączono";
+-                int min = info == null ? 0 : info.optInt("minimum");
+-                int max = info == null ? 15 : info.optInt("maximum",15);
+-                int limit = info == null ? max : info.optInt("limit", max);
+-                int value = info == null ? 0 : info.optInt("volume");
+-                status.setText(device + " · " + label + (info == null ? "" :
+-                        "\nGłośność: " + Math.round(100f * (value-min)/Math.max(1,max-min)) + "%   Limit: " + info.optInt("limitPercent",100) + "%"));
+-                volume.setMax(Math.max(0,limit-min));
+-                volume.setProgress(Math.max(0, Math.min(limit-min,value-min)));
+-                volume.setEnabled(info != null && limit > min && ("connected".equals(connection) || "local".equals(connection)));
+-            };
+-            volume.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+-                public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user) {}
+-                public void onStartTrackingTouch(android.widget.SeekBar bar) {}
+-                public void onStopTrackingTouch(android.widget.SeekBar bar) {
+-                    JSONObject state = JamUI.latest;
+-                    JSONObject info = state.optJSONObject("hostVolume");
+-                    if (!bar.isEnabled() || info == null) return;
+-                    JSONObject cmd = command("VOLUME_SET");
+-                    put(cmd,"volume",bar.getProgress()+info.optInt("minimum"));
+-                    put(cmd,"player",selected);
+-                    JamUI.call(activity,cmd,result -> { check(result); });
+-                }
+-            });
+-            android.widget.Button local = new android.widget.Button(activity);
+-            local.setText(selected.isEmpty() ? "✓  Ten telefon" : "Ten telefon");
+-            layout.addView(local);
+-            local.setOnClickListener(v -> {
+-                dialog.dismiss();
+-                JamUI.call(activity, JamUI.command("LAN_LOCAL"), result -> {
+-                    if (usable(activity) && check(result)) choose(activity,direct);
+-                });
+-            });
+-            if (players != null) for (int i=0;i<players.length();i++) {
+-                JSONObject row = players.optJSONObject(i);
+-                if (row == null) continue;
+-                android.widget.Button button = new android.widget.Button(activity);
+-                button.setText((selected.equals(row.optString("id")) ? "✓  " : "◉  ") + row.optString("name")
+-                        + (row.optBoolean("unavailable") ? "  · niedostępny" : ""));
+-                layout.addView(button);
+-                button.setEnabled(!row.optBoolean("unavailable"));
+-                button.setOnClickListener(v -> {
+-                    dialog.dismiss();
+-                    if (row.optBoolean("paired")) connect(activity,row,"",direct);
+-                    else enterCode(activity,row,direct);
+-                });
+-            }
+-            android.widget.Button radio = new android.widget.Button(activity);
+-            radio.setText("Radio internetowe");
+-            radio.setOnClickListener(v -> { dialog.dismiss(); JamRadio.open(activity); });
+-            layout.addView(radio);
+-            android.widget.Button refresh = new android.widget.Button(activity);
+-            refresh.setText("Odśwież urządzenia");
+-            refresh.setOnClickListener(v -> { dialog.dismiss(); choose(activity,direct); });
+-            layout.addView(refresh);
+-            dialog.setOnDismissListener(d -> JamUI.unobserve(observer));
+-            dialog.show();
+-            JamUI.observe(activity,observer);
+-        });
++            android.widget.Button shuffle = new android.widget.Button(activity);
++            android.widget.Button repeat = new android.widget.Button(activity);
++            shuffle.setEnabled(false); repeat.setEnabled(false);
++            shuffle.setText("Losowanie: —"); repeat.setText("Powtarzanie: —");
++            layout.addView(shuffle); layout.addView(repeat);
++            CustomDialog ui = JamUI.createDialog(activity, "Odtwarzaj na", null, layout, "Zamknij");
++            android.app.Dialog dialog = ui.getDialog();
++            java.util.function.Consumer<JSONObject> observer = state -> {
++                JSONObject session = state.optJSONObject("session");
++                String id = session == null ? "" : session.optString("id");
++                if (!selected.equals(id)) { volume.setEnabled(false); shuffle.setEnabled(false); repeat.setEnabled(false); return; }
++                String connection = state.optString("connection", selected.isEmpty() ? "local" : "connecting");
++                JSONObject info = state.optJSONObject("hostVolume");
++                String device = selected.isEmpty() ? "Ten telefon" : state.optString("deviceName", "Odtwarzacz Wi-Fi");
++                String label = "connected".equals(connection) ? "Połączono" : "local".equals(connection) ? "Lokalnie" :
++                        "connecting".equals(connection) ? "Łączenie…" : "Rozłączono";
++                int min = info == null ? 0 : info.optInt("minimum");
++                int max = info == null ? 15 : info.optInt("maximum",15);
++                int limit = info == null ? max : info.optInt("limit", max);
++                int value = info == null ? 0 : info.optInt("volume");
++                status.setText(device + " · " + label + (info == null ? "" :
++                        "\nGłośność: " + Math.round(100f * (value-min)/Math.max(1,max-min)) + "%   Limit: " + info.optInt("limitPercent",100) + "%"));
++                volume.setMax(Math.max(0,limit-min));
++                volume.setProgress(Math.max(0, Math.min(limit-min,value-min)));
++                volume.setEnabled(info != null && limit > min && ("connected".equals(connection) || "local".equals(connection)));
++                JSONObject clock=state.optJSONObject("clock");
++                JSONObject modes=clock==null?null:clock.optJSONObject("modes");
++                JSONObject radioState=state.optJSONObject("radio");
++                boolean music = !selected.isEmpty() && "connected".equals(connection) &&
++                        (radioState==null || !radioState.optBoolean("active"));
++                int sh=modes==null?-1:modes.optInt("shuffle",-1),re=modes==null?-1:modes.optInt("repeat",-1);
++                shuffle.setText("Losowanie: "+(sh<0?"—":sh==0?"wył.":"wł."));
++                repeat.setText("Powtarzanie: "+(re<0?"—":re==0?"wył.":re==1?"utwór":"kolejka"));
++                shuffle.setEnabled(music && modes!=null && modes.optBoolean("shuffleSupported") && sh>=0);
++                repeat.setEnabled(music && modes!=null && modes.optBoolean("repeatSupported") && re>=0);
++            };
++            shuffle.setOnClickListener(v -> mode(activity,selected,"shuffle",2));
++            repeat.setOnClickListener(v -> mode(activity,selected,"repeat",3));
++            volume.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
++                public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user) {}
++                public void onStartTrackingTouch(android.widget.SeekBar bar) {}
++                public void onStopTrackingTouch(android.widget.SeekBar bar) {
++                    JSONObject state = JamUI.latest;
++                    JSONObject info = state.optJSONObject("hostVolume");
++                    if (!bar.isEnabled() || info == null) return;
++                    JSONObject cmd = command("VOLUME_SET");
++                    put(cmd,"volume",bar.getProgress()+info.optInt("minimum"));
++                    put(cmd,"player",selected);
++                    JamUI.call(activity,cmd,result -> { check(result); });
++                }
++            });
++            android.widget.Button local = new android.widget.Button(activity);
++            local.setText(selected.isEmpty() ? "✓  Ten telefon" : "Ten telefon");
++            layout.addView(local);
++            local.setOnClickListener(v -> {
++                dialog.dismiss();
++                JamUI.call(activity, JamUI.command("LAN_LOCAL"), result -> {
++                    if (usable(activity) && check(result)) choose(activity,direct);
++                });
++            });
++            if (!selected.isEmpty()) {
++                android.widget.Button moveLocal = new android.widget.Button(activity);
++                moveLocal.setText("Przenieś odtwarzanie na ten telefon");
++                moveLocal.setOnClickListener(v -> { dialog.dismiss(); transfer(activity,null); });
++                layout.addView(moveLocal);
++            }
++            if (players != null) for (int i=0;i<players.length();i++) {
++                JSONObject row = players.optJSONObject(i);
++                if (row == null) continue;
++                android.widget.Button button = new android.widget.Button(activity);
++                button.setText((selected.equals(row.optString("id")) ? "✓  " : "◉  ") + row.optString("name")
++                        + (row.optBoolean("unavailable") ? "  · niedostępny" : ""));
++                layout.addView(button);
++                button.setEnabled(!row.optBoolean("unavailable"));
++                button.setOnClickListener(v -> {
++                    dialog.dismiss();
++                    if (row.optBoolean("paired")) connect(activity,row,"",direct);
++                    else enterCode(activity,row,direct);
++                });
++                if (!selected.equals(row.optString("id")) && row.optBoolean("paired") && !row.optBoolean("unavailable")) {
++                    android.widget.Button move = new android.widget.Button(activity);
++                    move.setText("Przenieś na: "+row.optString("name"));
++                    move.setOnClickListener(v -> { dialog.dismiss(); transfer(activity,row); });
++                    layout.addView(move);
++                }
++            }
++            android.widget.Button radio = new android.widget.Button(activity);
++            radio.setText("Radio internetowe");
++            radio.setOnClickListener(v -> { dialog.dismiss(); JamRadio.open(activity); });
++            layout.addView(radio);
++            android.widget.Button refresh = new android.widget.Button(activity);
++            refresh.setText("Odśwież urządzenia");
++            refresh.setOnClickListener(v -> { dialog.dismiss(); choose(activity,direct); });
++            layout.addView(refresh);
++            dialog.setOnDismissListener(d -> JamUI.unobserve(observer));
++            dialog.show();
++            JamUI.observe(activity,observer);
++        });
++    }
++
++    private static void mode(Activity activity,String player,String mode,int count) {
++        JSONObject clock=JamUI.latest.optJSONObject("clock");
++        JSONObject modes=clock==null?null:clock.optJSONObject("modes");
++        if(modes==null||!modes.optBoolean(mode+"Supported"))return;
++        int value=modes.optInt(mode,-1);
++        if(value<0)return;
++        JSONObject cmd=JamUI.command("MODE_SET");
++        put(cmd,"player",player);put(cmd,"mode",mode);put(cmd,"value",(value+1)%count);
++        JamUI.call(activity,cmd,JamLanPlayer::check);
++    }
++
++    private static void transfer(Activity activity,JSONObject target) {
++        JSONObject request=JamUI.command(target==null?"LAN_TRANSFER_LOCAL":"LAN_TRANSFER");
++        if(target!=null)put(request,"player",target.optString("id"));
++        new android.app.AlertDialog.Builder(activity).setTitle("Przenieś odtwarzanie")
++            .setMessage("Radio lub muzyka z identyczną kolejką. Źródło zostanie wstrzymane dopiero po przygotowaniu odbiornika.")
++            .setNegativeButton("Anuluj",null).setPositiveButton("Przenieś",(d,w)->{
++                JamUI.call(activity,request,result->{
++                    if(!check(result))return;
++                    String ticket=result.optString("transferTicket");
++                    if(!ticket.isEmpty()) {
++                        JSONObject finish=JamUI.command("LAN_RESUME_TRANSFER");
++                        put(finish,"ticket",ticket);
++                        JamUI.call(activity,finish,done->{ if(check(done))Utils.showToastLong("Przeniesiono odtwarzanie"); });
++                    } else Utils.showToastLong("Przeniesiono odtwarzanie");
++                });
++            }).show();
+     }
+ 
+     private static void enterCode(Activity activity, JSONObject player, boolean direct) {
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+@@ -458,56 +458,56 @@
+                 "JOIN".equals(operation) ||
+                         "END".equals(operation) ||
+                         "HOST".equals(operation) ||
+-                        "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation)
+-        ) {
+-            stateEpoch.incrementAndGet();
+-            joining = "JOIN".equals(operation);
+-            if ("LAN_SELECT".equals(operation)) JamCastIndicator.connecting();
+-            if (joining) {
+-                try {
+-                    publish(
+-                            new JSONObject().put(
+-                                    "session",
+-                                    new JSONObject().put("role", "Joining")
+-                            )
+-                    );
+-                } catch (Exception error) {
+-                    Logger.printInfo(() -> "Could not display Jam join", error);
+-                }
+-            }
+-        }
+-        epoch = stateEpoch.get();
+-        pending++;
+-        notifyState();
+-        ("END".equals(request.optString("op")) ? updates : commands).execute(
+-                () -> {
+-                    JSONObject value;
+-                    try {
+-                        IJamCompanion service = companion;
+-                        if (service == null) service = ready.get(
+-                                5,
+-                                TimeUnit.SECONDS
+-                        );
+-                        if (epoch != stateEpoch.get()) throw new IllegalStateException(
+-                                str("morphe_music_jam_cancelled")
+-                        );
+-                        value = companionCall(c, service, request);
+-                    } catch (Exception e) {
+-                        value = JamBridgeService.error(e.getMessage());
+-                    }
+-                    JSONObject response = value;
+-                    Utils.runOnMainThread(() -> {
+-                        pending = Math.max(0, pending - 1);
+-                        if (epoch != stateEpoch.get()) {
+-                            notifyState();
+-                            return;
+-                        }
+-                        // Discard VIEW replies sampled before this lifecycle acknowledgement.
+-                        if (
+-                                "JOIN".equals(operation) ||
+-                                        "HOST".equals(operation) ||
+-                                        "END".equals(operation) ||
+-                                        "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation)
++                        "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation) || "LAN_TRANSFER".equals(operation) || "LAN_TRANSFER_LOCAL".equals(operation)
++        ) {
++            stateEpoch.incrementAndGet();
++            joining = "JOIN".equals(operation);
++            if ("LAN_SELECT".equals(operation)) JamCastIndicator.connecting();
++            if (joining) {
++                try {
++                    publish(
++                            new JSONObject().put(
++                                    "session",
++                                    new JSONObject().put("role", "Joining")
++                            )
++                    );
++                } catch (Exception error) {
++                    Logger.printInfo(() -> "Could not display Jam join", error);
++                }
++            }
++        }
++        epoch = stateEpoch.get();
++        pending++;
++        notifyState();
++        ("END".equals(request.optString("op")) ? updates : commands).execute(
++                () -> {
++                    JSONObject value;
++                    try {
++                        IJamCompanion service = companion;
++                        if (service == null) service = ready.get(
++                                5,
++                                TimeUnit.SECONDS
++                        );
++                        if (epoch != stateEpoch.get()) throw new IllegalStateException(
++                                str("morphe_music_jam_cancelled")
++                        );
++                        value = companionCall(c, service, request);
++                    } catch (Exception e) {
++                        value = JamBridgeService.error(e.getMessage());
++                    }
++                    JSONObject response = value;
++                    Utils.runOnMainThread(() -> {
++                        pending = Math.max(0, pending - 1);
++                        if (epoch != stateEpoch.get()) {
++                            notifyState();
++                            return;
++                        }
++                        // Discard VIEW replies sampled before this lifecycle acknowledgement.
++                        if (
++                                "JOIN".equals(operation) ||
++                                        "HOST".equals(operation) ||
++                                        "END".equals(operation) ||
++                                        "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation) || "LAN_TRANSFER".equals(operation) || "LAN_TRANSFER_LOCAL".equals(operation)
+                         ) stateEpoch.incrementAndGet();
+                         if ("JOIN".equals(operation)) joining = false;
+                         if (response.optBoolean("ok") && !"VIEW".equals(operation)
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+@@ -228,6 +228,26 @@
+                 return true;
+             }
+         }
++        String controlName = buttonName(view);
++        if ((JamUI.lanSelected() || JamRadio.active()) &&
++                (controlName.contains("shuffle_button") || controlName.contains("repeat_button"))) {
++            if (JamRadio.active()) Utils.showToastLong("Niedostępne podczas radia");
++            else {
++                JSONObject session = JamUI.latest.optJSONObject("session");
++                JSONObject clock = JamUI.latest.optJSONObject("clock");
++                JSONObject modes = clock == null ? null : clock.optJSONObject("modes");
++                String mode = controlName.contains("shuffle_button") ? "shuffle" : "repeat";
++                if (session != null && modes != null && "connected".equals(JamUI.latest.optString("connection"))
++                        && modes.optBoolean(mode+"Supported")) {
++                    try {
++                        JSONObject cmd = JamUI.command("MODE_SET").put("player", session.optString("id"))
++                            .put("mode",mode).put("value",(modes.optInt(mode)+1)%("shuffle".equals(mode)?2:3));
++                        JamUI.edit(view.getContext(),cmd);
++                    } catch(Exception ignored) {}
++                } else Utils.showToastLong("Tryb niedostępny na odtwarzaczu");
++            }
++            return true;
++        }
+         if (JamRadio.handleButton(view)) return true;
+         if (!participant()) return false;
+         String name = buttonName(view);
