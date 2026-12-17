@@ -90,6 +90,18 @@ internal class RadioEngine(private val context: Context) {
         state()
     }
 
+    fun preparePaused(id: String): JSONObject = onMain {
+        check(!closed)
+        val station = stations.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Nieznana stacja radiowa.")
+        generation++
+        release()
+        selected = station
+        phase = "paused"
+        error = ""
+        retries = 0
+        state()
+    }
+
     fun pause(): JSONObject = onMain {
         generation++
         release()
