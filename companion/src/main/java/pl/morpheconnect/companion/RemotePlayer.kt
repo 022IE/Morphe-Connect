@@ -25,6 +25,8 @@ internal class RemotePlayer(private val context: Context) {
     private val discovery = PlayerDiscovery(context)
     private var players = emptyMap<String, PlayerDiscovery.Player>()
     private var endpoint: NsdServiceInfo? = null
+    private val events = EventClient(context)
+    private var forceView = false
     private var retryAt = 0L
     private var failures = 0
     private val diagnostics = context.getSharedPreferences("connection_state", Context.MODE_PRIVATE)
@@ -37,7 +39,8 @@ internal class RemotePlayer(private val context: Context) {
     private fun localRadio(request: JSONObject): JSONObject =
         PlayerHostService.localCommand(context, request)
 
-    private fun resetConnection() { endpoint = null; failures = 0; retryAt = 0L }
+    private fun resetConnection() { events.stop(); endpoint = null; failures = 0; retryAt = 0L }
+    fun close() { events.stop() }
 
 
     @Synchronized
@@ -51,6 +54,10 @@ internal class RemotePlayer(private val context: Context) {
             idleView()
         }
         "VIEW" -> view()
+        "VOLUME_SET" -> if (prefs.getString("selected", null) == null) localVolume(request.getInt("volume")) else {
+            require(request.optString("player") == prefs.getString("selected", null)) { "Player selection changed." }
+            selectedCall(request, timeoutMs = 4000)
+        }
         "LAN_SNAPSHOT" -> selectedCall(JSONObject().put("op", "SNAPSHOT"))
         "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> {
             if (prefs.getString("selected", null) == null) localRadio(request)
@@ -69,11 +76,22 @@ internal class RemotePlayer(private val context: Context) {
         else -> playerError("Nieobsługiwana operacja.")
     }
 
+    private fun localVolume(value: Int? = null): JSONObject {
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        val min = if (android.os.Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
+        val max = audio.getStreamMaxVolume(stream)
+        val policy = VolumeLimit(context)
+        if (value != null && !audio.isVolumeFixed) audio.setStreamVolume(stream,value.coerceIn(min,policy.maximum()),0)
+        return JSONObject().put("ok",true).put("volume",audio.getStreamVolume(stream))
+            .put("minimum",min).put("maximum",max).put("limit",policy.maximum()).put("limitPercent",policy.percent())
+    }
+
     private fun idleView(): JSONObject {
         val state = runCatching { localRadio(JSONObject().put("op", "RADIO_STATUS")) }
             .getOrElse { JSONObject().put("ok", true) }
         return state.put("session", JSONObject().put("role", "Idle").put("paired", true))
-            .put("connection", "local")
+            .put("connection", "local").put("hostVolume",localVolume()).put("deviceName",deviceName(context))
     }
 
     private fun participantSession(id: String) = JSONObject()
@@ -83,8 +101,15 @@ internal class RemotePlayer(private val context: Context) {
 
     private fun view(): JSONObject {
         val id = prefs.getString("selected", null) ?: return idleView()
-        val snapshot = selectedCall(JSONObject().put("op", "SNAPSHOT"), timeoutMs = 4000, polling = true)
-        snapshot.optJSONObject("clock")?.put("receivedAt", android.os.SystemClock.elapsedRealtime())
+        val cached = if (forceView) null else events.cached()
+        forceView = false
+        val snapshot = if (cached != null) {
+            connection("connected",cached.optLong("eventLatencyMs",-1))
+            updateDiagnostics(cached)
+            cached
+        } else selectedCall(JSONObject().put("op", "SNAPSHOT"), timeoutMs = 4000, polling = true).apply {
+            optJSONObject("clock")?.put("receivedAt", android.os.SystemClock.elapsedRealtime())
+        }
         val state = diagnostics.getString("state", "connecting")
         return snapshot.put("session", participantSession(id)).put("connection", state)
             .put("latencyMs", diagnostics.getLong("latency", -1L))
@@ -100,8 +125,9 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     private fun list(): JSONObject {
-        check(context.wifiNetwork() != null) { "Połącz telefon z Wi-Fi." }
-        players = discovery.scan().associateBy { it.id }
+        players = if (context.wifiNetwork() != null)
+            runCatching { discovery.scan().associateBy { it.id } }.getOrElse { emptyMap() }
+        else emptyMap()
         val selected = prefs.getString("selected", "") ?: ""
         val rows = JSONArray()
         for (player in players.values) {
@@ -109,6 +135,11 @@ internal class RemotePlayer(private val context: Context) {
                 JSONObject().put("id", player.id).put("name", player.name)
                     .put("paired", prefs.contains("code.${player.id}"))
             )
+        }
+        if (selected.isNotEmpty() && !players.containsKey(selected)) {
+            rows.put(JSONObject().put("id", selected)
+                .put("name",prefs.getString("last_name.$selected","Odtwarzacz Wi-Fi"))
+                .put("paired",true).put("unavailable",true))
         }
         return JSONObject().put("ok", true).put("players", rows).put("selected", selected)
     }
@@ -126,11 +157,14 @@ internal class RemotePlayer(private val context: Context) {
         // A successful explicit switch must not leave the controller's local radio playing.
         val stopped = localRadio(JSONObject().put("op", "RADIO_STOP"))
         check(stopped.optBoolean("ok")) { "Nie udało się zatrzymać lokalnego radia." }
+        events.stop()
         check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
         failures = 0
         retryAt = 0L
         connection("connected")
+        prefs.edit().putString("last_name.$id",hello.optString("deviceName",players[id]?.name ?: "Odtwarzacz Wi-Fi")).apply()
         endpoint = address
+        if (hello.optInt("eventProtocol") == 2) events.start(address,code)
         // Publish the remote role immediately, even when its queue has not initialized.
         return hello.put("session", participantSession(id)).put("connection", "connected")
     }
@@ -149,15 +183,12 @@ internal class RemotePlayer(private val context: Context) {
             retryAt = 0L
             connection("connected", android.os.SystemClock.elapsedRealtime() - started)
             response.put("connection", "connected")
-            response.optJSONObject("radio")?.let {
-                diagnostics.edit().putString("source", if (it.optBoolean("active")) it.optString("name") else "Muzyka")
-                    .putString("phase", it.optString("phase")).apply()
-            }
-            response.optJSONObject("smartVolume")?.let {
-                diagnostics.edit().putString("smart", it.toString()).apply()
-            }
+            updateDiagnostics(response)
+            if (response.optBoolean("ok") && command.optString("op") !in setOf("SNAPSHOT","HELLO","RADIO_STATUS")) forceView = true
+            if (response.optInt("eventProtocol")==2) events.start(address, code)
             response
         } catch (error: Exception) {
+            events.stop()
             endpoint = null
             failures = (failures + 1).coerceAtMost(5)
             retryAt = android.os.SystemClock.elapsedRealtime() + minOf(15000L, 1000L shl failures)
@@ -166,6 +197,18 @@ internal class RemotePlayer(private val context: Context) {
             playerError("Odtwarzacz niedostępny. Sterowanie pozostaje zdalne.")
                 .put("connection", "disconnected")
         }
+    }
+
+    private fun updateDiagnostics(response: JSONObject) {
+            response.optJSONObject("radio")?.let {
+                diagnostics.edit().putString("source", if (it.optBoolean("active")) it.optString("name") else "Muzyka")
+                    .putString("phase", it.optString("phase")).apply()
+            }
+            response.optJSONObject("smartVolume")?.let {
+                diagnostics.edit().putString("smart", it.toString()).apply()
+            }
+        diagnostics.edit().putLong("heartbeatAge",response.optLong("heartbeatAgeMs",-1))
+            .putString("protocol",if (response.optInt("eventProtocol")==2) "events v2" else "snapshot").apply()
     }
 
     private fun resolve(id: String, usePreviousScan: Boolean = false): NsdServiceInfo {

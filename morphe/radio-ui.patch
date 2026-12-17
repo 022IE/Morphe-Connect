@@ -458,7 +458,7 @@ diff --git a/gradle.properties b/gradle.properties
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.2
-+version = 2.6.0
++version = 2.6.1
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java
 new file mode 100644
 --- /dev/null

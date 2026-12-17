@@ -39,7 +39,13 @@ internal class PlayerHostService : Service() {
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
-    private val workers = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, SynchronousQueue())
+    private val workers = ThreadPoolExecutor(8, 8, 0, TimeUnit.SECONDS, SynchronousQueue())
+    private val subscribers = java.util.concurrent.Semaphore(3)
+    private val feed = StateFeed()
+    private val feedWorker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    private val listenerCount = java.util.concurrent.atomic.AtomicInteger()
+    private val eventWatchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    private val volumeLimit by lazy { VolumeLimit(this) }
     private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var closed = false
     @Volatile private var listener: SSLServerSocket? = null
@@ -50,6 +56,7 @@ internal class PlayerHostService : Service() {
     private var advertisedNetwork: android.net.Network? = null
     private var serverCode: PlayerCode? = null
     private var serverPort = 0
+    private var advertisedName = ""
     private val sourcePrefs by lazy { getSharedPreferences("last_source", MODE_PRIVATE) }
     private var lastSavedAt = 0L
     private val shareTick = object : Runnable {
@@ -68,7 +75,9 @@ internal class PlayerHostService : Service() {
     private fun reconcileSharing() {
         if (closed || !sharingRequested) return
         val network = wifiNetwork()
-        if (network != advertisedNetwork) {
+        val label = deviceName(this)
+        if (network != advertisedNetwork || label != advertisedName) {
+            advertisedName = label
             registration?.let { runCatching { nsd.unregisterService(it) } }
             registration = null
             multicast?.let { runCatching { it.release() } }
@@ -97,6 +106,12 @@ internal class PlayerHostService : Service() {
         check(pairingCapability(this) != null) { "Najpierw sparuj MCC z MYM." }
         player.bind()
         initialized = true
+        feedWorker.scheduleWithFixedDelay({
+            if (!closed && listenerCount.get() > 0) runCatching {
+                synchronized(player) { feed.publish(snapshot()) }
+            }
+        }, 0, 750, TimeUnit.MILLISECONDS)
+        main.post(limitTick)
         smartWorker.scheduleWithFixedDelay({
             if (!closed) synchronized(player) {
                 if (!closed) runCatching {
@@ -221,8 +236,7 @@ internal class PlayerHostService : Service() {
     }
 
     private fun advertise(port: Int, code: PlayerCode) {
-        val label = Build.MODEL.replace(Regex("[^A-Za-z0-9 ._-]"), "").take(32).trim()
-            .ifEmpty { "Morphe" }
+        val label = deviceName(this)
         val info = NsdServiceInfo().apply {
             serviceName = "$label [${code.playerId}]"
             serviceType = SERVICE_TYPE
@@ -269,6 +283,22 @@ internal class PlayerHostService : Service() {
         val envelope = DataInputStream(socket.inputStream).readJson(MAX_REQUEST)
         if (envelope.optInt("version") != 1 || !sameSecret(code.token, envelope.optString("token"))) return
         val request = envelope.getJSONObject("request")
+        if (request.optString("op") == "SUBSCRIBE_V2") {
+            if (!subscribers.tryAcquire()) {
+                DataOutputStream(socket.outputStream).writeJson(playerError("Too many subscriptions"), MAX_RESPONSE)
+                return
+            }
+            listenerCount.incrementAndGet()
+            try { sendEvents(socket) } finally {
+                listenerCount.decrementAndGet()
+                subscribers.release()
+            }
+            return
+        }
+        if (request.optString("op") == "HEARTBEAT") {
+            DataOutputStream(socket.outputStream).writeJson(JSONObject().put("ok", true).put("heartbeat", true), MAX_RESPONSE)
+            return
+        }
         val response = try {
             synchronized(player) {
                 when (request.optString("op")) {
@@ -282,22 +312,12 @@ internal class PlayerHostService : Service() {
                         radio.stop()
                         player.call(request)
                     }
-                    "HELLO", "SNAPSHOT" -> {
-                        val radioState = radio.status()
-                        val view = runCatching { player.call(request) }.getOrElse {
-                            JSONObject().put("ok", false).put("error", "Kolejka muzyki nie jest jeszcze dostępna.")
-                        }
-                        val musicReady = view.optBoolean("ok")
-                        if (!musicReady) {
-                            view.put("musicError", view.optString("error"))
-                            view.remove("error")
-                        }
-                        view.put("ok", true).put("musicReady", musicReady)
-                            .put("radio", radioState).put("hostVolume", volumeState())
-                            .put("smartVolume", smart.diagnostics()).put("remembered", remembered())
-                    }
+                    "HELLO", "SNAPSHOT" -> snapshot(request)
+                    "VOLUME_SET" -> setVolume(request.getInt("volume"))
                     in playbackOps -> {
                         val op = request.getString("op")
+                        if (radio.status().optBoolean("active") && op in setOf("SEEK","SKIP_NEXT","SKIP_PREVIOUS","ADD","PLAY_NEXT","REMOVE","MOVE"))
+                            return@synchronized playerError("Ta funkcja jest niedostępna podczas radia na żywo.")
                         if (op == "PLAY" && (!request.has("playing") || request.optBoolean("playing")) ||
                             op == "SKIP_NEXT" || op == "SKIP_PREVIOUS") {
                             if (radio.status().optBoolean("active")) smart.beforeMusic()
@@ -323,6 +343,57 @@ internal class PlayerHostService : Service() {
             playerError("Morphe nie odpowiada. Sprawdź stan Jam i parowanie.")
         }
         DataOutputStream(socket.outputStream).writeJson(response, MAX_RESPONSE)
+        if (listenerCount.get() > 0 && request.optString("op") !in setOf("HELLO", "SNAPSHOT", "RADIO_STATUS")) {
+            runCatching { feedWorker.execute {
+                if (!closed && listenerCount.get() > 0) runCatching {
+                    synchronized(player) { feed.publish(snapshot()) }
+                }
+            } }
+        }
+    }
+
+    private fun snapshot(request: JSONObject = JSONObject().put("op", "SNAPSHOT")): JSONObject {
+        val radioState = radio.status()
+        val view = runCatching { player.call(request) }.getOrElse {
+            JSONObject().put("ok", false).put("error", "Kolejka muzyki nie jest jeszcze dostępna.")
+        }
+        val musicReady = view.optBoolean("ok")
+        if (!musicReady) { view.put("musicError", view.optString("error")); view.remove("error") }
+        return view.put("ok", true).put("musicReady", musicReady)
+            .put("radio", radioState).put("hostVolume", volumeState())
+            .put("smartVolume", smart.diagnostics()).put("remembered", remembered())
+            .put("eventProtocol", 2).put("deviceName", deviceName(this))
+            .put("capabilities",JSONObject().put("seek",musicReady && !radioState.optBoolean("active"))
+                .put("queue",musicReady && !radioState.optBoolean("active"))
+                .put("volume",!getSystemService(AudioManager::class.java).isVolumeFixed))
+    }
+
+    private fun sendEvents(socket: SSLSocket) {
+        val output = DataOutputStream(socket.outputStream)
+        val input = DataInputStream(socket.inputStream)
+        // Each event requires an acknowledgement. Missing ACK closes the channel;
+        // a slow controller cannot occupy an unbounded queue or block other clients.
+        socket.soTimeout = 8000
+        output.writeJson(JSONObject().put("ok", true).put("eventProtocol", 2), MAX_RESPONSE)
+        var last = -1L
+        while (!closed) {
+            val sample = feed.await(last) ?: return
+            val age = android.os.SystemClock.elapsedRealtime() - sample.sampledAt
+            val frame = JSONObject().put("revision", sample.revision).put("sampleAgeMs",age)
+            if (sample.revision != last) {
+                frame.put("type", "state").put("state", JSONObject(sample.state))
+            } else {
+                frame.put("type", "heartbeat")
+                if (age < 3000) JSONObject(sample.state).optJSONObject("clock")?.let { frame.put("clock", it) }
+            }
+            val deadline = eventWatchdog.schedule({ runCatching { socket.close() } },10,TimeUnit.SECONDS)
+            try {
+                output.writeJson(frame, MAX_RESPONSE)
+                val ack = input.readJson(MAX_REQUEST)
+                if (ack.optLong("ack", -2L) != sample.revision) return
+            } finally { deadline.cancel(false) }
+            last = sample.revision
+        }
     }
 
     private fun radioResponse(state: JSONObject): JSONObject = JSONObject()
@@ -363,26 +434,37 @@ internal class PlayerHostService : Service() {
         throw IllegalStateException("MYM nie potwierdził zatrzymania muzyki.")
     }
 
+    private val limitTick = object : Runnable {
+        override fun run() {
+            if (closed) return
+            runCatching { volumeLimit.enforce() }
+            main.postDelayed(this, 500)
+        }
+    }
+
     private fun volumeState(): JSONObject {
         val audio = getSystemService(AudioManager::class.java)
         val stream = AudioManager.STREAM_MUSIC
         return JSONObject().put("volume", audio.getStreamVolume(stream))
             .put("minimum", if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0)
             .put("maximum", audio.getStreamMaxVolume(stream))
+            .put("limit", volumeLimit.maximum()).put("limitPercent", volumeLimit.percent())
     }
 
     private fun adjustVolume(request: JSONObject): JSONObject {
         val delta = request.get("delta")
         require(delta is Int && delta in -15..15 && delta != 0) { "Invalid volume adjustment." }
         val audio = getSystemService(AudioManager::class.java)
+        return setVolume(audio.getStreamVolume(AudioManager.STREAM_MUSIC) + delta)
+    }
+
+    private fun setVolume(value: Int): JSONObject {
+        val audio = getSystemService(AudioManager::class.java)
         if (audio.isVolumeFixed) return playerError("Player volume is fixed.")
         val stream = AudioManager.STREAM_MUSIC
         val minimum = if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
-        val maximum = audio.getStreamMaxVolume(stream)
-        val current = audio.getStreamVolume(stream)
-        audio.setStreamVolume(stream, (current + delta).coerceIn(minimum, maximum), 0)
-        return JSONObject().put("ok", true).put("volume", audio.getStreamVolume(stream))
-            .put("minimum", minimum).put("maximum", maximum)
+        audio.setStreamVolume(stream, value.coerceIn(minimum, volumeLimit.maximum()), 0)
+        return volumeState().put("ok", true)
     }
 
     private fun playVideo(request: JSONObject): JSONObject {
@@ -452,6 +534,10 @@ internal class PlayerHostService : Service() {
         closed = true
         if (instance === this) instance = null
         main.removeCallbacks(shareTick)
+        main.removeCallbacks(limitTick)
+        feed.close()
+        feedWorker.shutdownNow()
+        eventWatchdog.shutdownNow()
         registration?.let { runCatching { nsd.unregisterService(it) } }
         multicast?.let { runCatching { it.release() } }
         runCatching { listener?.close() }

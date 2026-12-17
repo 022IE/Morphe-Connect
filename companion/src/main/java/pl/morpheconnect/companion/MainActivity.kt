@@ -150,11 +150,34 @@ class MainActivity : ComponentActivity() {
             isChecked = prefs.getBoolean("auto_start", false)
             setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("auto_start", checked).apply() }
         }
+        val name = Button(this).apply {
+            text = "Nazwa: " + deviceName(this@MainActivity)
+            setOnClickListener {
+                val input = android.widget.EditText(this@MainActivity).apply {
+                    setSingleLine(true); setText(deviceName(this@MainActivity))
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+                }
+                android.app.AlertDialog.Builder(this@MainActivity).setTitle("Nazwa odtwarzacza")
+                    .setView(input).setNegativeButton("Anuluj",null)
+                    .setPositiveButton("Zapisz") { _,_ ->
+                        val value = input.text.toString().trim()
+                        if (value.isNotEmpty() && value.toByteArray(Charsets.UTF_8).size <= 40 &&
+                            value.none { it.isISOControl() || it == '[' || it == ']' }) {
+                            getSharedPreferences("host_config",MODE_PRIVATE).edit().putString("device_name",value).apply()
+                            text = "Nazwa: " + value
+                        } else android.widget.Toast.makeText(this@MainActivity,"Nieprawidłowa lub zbyt długa nazwa",android.widget.Toast.LENGTH_LONG).show()
+                    }.show()
+            }
+        }
+        val schedule = Button(this).apply {
+            text = "Harmonogram głośności"
+            setOnClickListener { showVolumeSchedule() }
+        }
         val diagnostic = Button(this).apply {
             text = "Diagnostyka"
             setOnClickListener { showDiagnostics() }
         }
-        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, reveal, qr, code, diagnostic)
+        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, name, schedule, reveal, qr, code, diagnostic)
             .forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 
@@ -165,6 +188,49 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { pairingStatus.append("\n$line") }
             }
         }
+    }
+
+    private fun showVolumeSchedule() {
+        val prefs = getSharedPreferences("host_config",MODE_PRIVATE)
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,16,32,16) }
+        val toggle = android.widget.Switch(this).apply {
+            text = "Włącz ograniczenia czasowe"
+            isChecked = prefs.getBoolean("volume_schedule_enabled",false)
+        }
+        val help = TextView(this).apply { text = "Każdy przedział w osobnym wierszu: HH:mm-HH:mm=procent. Np. 22:00-06:00=25. Limit działa, gdy usługa MCC jest uruchomiona." }
+        val input = android.widget.EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 4
+            val rows = runCatching { org.json.JSONArray(prefs.getString("volume_schedule","[]")) }.getOrElse { org.json.JSONArray() }
+            fun time(m: Int) = String.format(java.util.Locale.ROOT,"%02d:%02d",m/60,m%60)
+            setText((0 until rows.length()).mapNotNull { i ->
+                rows.optJSONArray(i)?.let { time(it.getInt(0))+"-"+time(it.getInt(1))+"="+it.getInt(2) }
+            }.joinToString("\n").ifBlank { "22:00-06:00=25" })
+        }
+        panel.addView(toggle); panel.addView(help); panel.addView(input)
+        val dialog = android.app.AlertDialog.Builder(this).setTitle("Harmonogram głośności")
+            .setView(panel).setNegativeButton("Anuluj",null).setPositiveButton("Zapisz",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val rows = org.json.JSONArray()
+                    val lines = input.text.toString().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                    require(lines.size <= 64)
+                    val pattern = Regex("(\\d{2}):(\\d{2})\\s*-\\s*(\\d{2}):(\\d{2})\\s*=\\s*(\\d{1,3})%?")
+                    for (line in lines) {
+                        val m = requireNotNull(pattern.matchEntire(line))
+                        val (h1,m1,h2,m2,p) = m.destructured
+                        val a=h1.toInt();val b=m1.toInt();val d=h2.toInt();val e=m2.toInt();val cap=p.toInt()
+                        require(a in 0..23 && d in 0..23 && b in 0..59 && e in 0..59 && cap in 0..100)
+                        rows.put(org.json.JSONArray().put(a*60+b).put(d*60+e).put(cap))
+                    }
+                    prefs.edit().putBoolean("volume_schedule_enabled",toggle.isChecked).putString("volume_schedule",rows.toString()).apply()
+                    if (toggle.isChecked && PlayerHostService.hostStatus.active) runCatching { VolumeLimit(this).enforce() }
+                    dialog.dismiss()
+                } catch (_: Exception) { input.error = "Sprawdź format i zakresy godzin/procentów (maks. 64 wiersze)." }
+            }
+        }
+        dialog.show()
     }
 
     private fun showDiagnostics() {
@@ -183,6 +249,9 @@ class MainActivity : ComponentActivity() {
                 appendLine("Połączenie: " + if (selected) connection.getString("state", "connecting") else host.message)
                 val latency = connection.getLong("latency", -1)
                 appendLine("Opóźnienie: " + if (selected && latency >= 0) "$latency ms" else "—")
+                appendLine("Protokół: " + connection.getString("protocol","—"))
+                appendLine("Heartbeat: " + connection.getLong("heartbeatAge",-1) + " ms")
+                appendLine("Limit lokalny: " + VolumeLimit(this@MainActivity).percent() + "%")
                 appendLine("Źródło: " + if (selected) connection.getString("source", "—") else source.getString("source", "music"))
                 appendLine("Ostatnia stacja: " + source.getString("station", "—"))
                 appendLine("SmartVolume: " + if (selected) connection.getString("smart", "—") else PlayerHostService.localDiagnostics())

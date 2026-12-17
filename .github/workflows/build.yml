@@ -82,11 +82,15 @@ jobs:
           git -C upstream apply "$PWD/morphe/radio-ui.patch"
           git -C upstream apply --check "$PWD/morphe/reliability.patch"
           git -C upstream apply "$PWD/morphe/reliability.patch"
+          git -C upstream apply --check "$PWD/morphe/connect-v2.patch"
+          git -C upstream apply "$PWD/morphe/connect-v2.patch"
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
           javac -d endpoint-test-classes companion/src/main/java/pl/morpheconnect/companion/SmartVolumeMath.java morphe/tests/SmartVolumeTest.java
           java -cp endpoint-test-classes SmartVolumeTest
+          javac -d endpoint-test-classes companion/src/main/java/pl/morpheconnect/companion/VolumeSchedule.java morphe/tests/VolumeScheduleTest.java
+          java -cp endpoint-test-classes VolumeScheduleTest
   native-bundle:
     needs: native-endpoint-test
     runs-on: ubuntu-latest
@@ -114,7 +118,9 @@ jobs:
           git apply ../morphe/radio-ui.patch
           git apply --check ../morphe/reliability.patch
           git apply ../morphe/reliability.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.12 Radio Connect" --no-daemon
+          git apply --check ../morphe/connect-v2.patch
+          git apply ../morphe/connect-v2.patch
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.13 Connect V2" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect
