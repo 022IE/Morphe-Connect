@@ -1,0 +1,226 @@
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
+@@ -165,104 +165,124 @@
+         LinearLayout content = new LinearLayout(activity);
+         content.setOrientation(LinearLayout.VERTICAL);
+         content.setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6));
+-        CustomDialog builder = JamUI.createDialog(activity, "Radio internetowe", null, content, "Zamknij");
+-        Dialog dialog = builder.getDialog();
+-
+-        LinearLayout row = null;
+-        for (int i = 0; i < stations.length(); i++) {
+-            JSONObject station = stations.optJSONObject(i);
+-            if (station == null) continue;
+-            String id = station.optString("id");
+-            String name = station.optString("name");
+-            if (i % 2 == 0) {
+-                row = new LinearLayout(activity);
+-                row.setOrientation(LinearLayout.HORIZONTAL);
+-                content.addView(row, new LinearLayout.LayoutParams(-1, -2));
+-            }
+-            LinearLayout tile = new LinearLayout(activity);
+-            tile.setOrientation(LinearLayout.VERTICAL);
+-            tile.setGravity(Gravity.CENTER);
+-            tile.setPadding(dp(activity, 8), dp(activity, 10), dp(activity, 8), dp(activity, 10));
+-            GradientDrawable bg = new GradientDrawable();
+-            bg.setColor(Color.rgb(38, 38, 38));
+-            bg.setCornerRadius(dp(activity, 14));
+-            boolean current = selected.equals(id);
+-            if (current) bg.setStroke(dp(activity, 2), Color.rgb(255, 75, 96));
+-            tile.setBackground(bg);
+-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+-            lp.setMargins(dp(activity, 5), dp(activity, 5), dp(activity, 5), dp(activity, 5));
+-            row.addView(tile, lp);
+-
+-            ImageView image = new ImageView(activity);
+-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+-            Bitmap logo = JamRadioLogos.bitmap(id);
+-            if (logo != null) image.setImageBitmap(logo);
+-            else image.setImageResource(android.R.drawable.ic_media_play);
+-            tile.addView(image, new LinearLayout.LayoutParams(dp(activity, 76), dp(activity, 76)));
+-
+-            TextView title = new TextView(activity);
+-            title.setText(name);
+-            title.setTextSize(15);
+-            title.setTextColor(Color.WHITE);
+-            title.setGravity(Gravity.CENTER);
+-            title.setPadding(0, dp(activity, 8), 0, 0);
+-            tile.addView(title);
+-            TextView status = new TextView(activity);
+-            status.setText(current ? phaseLabel(phase) : id.equals(lastStation) ? "Ostatnio słuchana" : "Na żywo");
+-            status.setTextSize(12);
+-            status.setTextColor(current ? Color.rgb(255, 100, 120) : Color.LTGRAY);
+-            status.setGravity(Gravity.CENTER);
+-            tile.addView(status);
+-            tile.setContentDescription(name + ", " + status.getText());
+-            tile.setFocusable(true);
+-            tile.setOnClickListener(v -> {
+-                dialog.dismiss();
+-                request(activity, "RADIO_PLAY", id, false);
+-            });
+-        }
+-        if (row == null || stations.length() % 2 == 0) {
+-            row = new LinearLayout(activity);
+-            row.setOrientation(LinearLayout.HORIZONTAL);
+-            content.addView(row, new LinearLayout.LayoutParams(-1, -2));
+-        }
+-        LinearLayout music = new LinearLayout(activity);
+-        music.setOrientation(LinearLayout.VERTICAL);
+-        music.setGravity(Gravity.CENTER);
+-        music.setPadding(dp(activity, 8), dp(activity, 10), dp(activity, 8), dp(activity, 10));
+-        GradientDrawable musicBg = new GradientDrawable();
+-        musicBg.setColor(Color.rgb(38, 38, 38));
+-        musicBg.setCornerRadius(dp(activity, 14));
+-        if (selected.isEmpty()) musicBg.setStroke(dp(activity, 2), Color.rgb(255, 75, 96));
+-        music.setBackground(musicBg);
+-        LinearLayout.LayoutParams musicParams = new LinearLayout.LayoutParams(0, -2, 1);
+-        musicParams.setMargins(dp(activity, 5), dp(activity, 5), dp(activity, 5), dp(activity, 5));
+-        row.addView(music, musicParams);
+-        TextView note = new TextView(activity);
+-        note.setText("♫");
+-        note.setTextSize(52);
+-        note.setTextColor(Color.WHITE);
+-        note.setGravity(Gravity.CENTER);
+-        music.addView(note, new LinearLayout.LayoutParams(dp(activity, 76), dp(activity, 76)));
+-        TextView musicTitle = new TextView(activity);
+-        musicTitle.setText("Wróć do muzyki");
+-        musicTitle.setTextSize(15);
+-        musicTitle.setTextColor(Color.WHITE);
+-        musicTitle.setGravity(Gravity.CENTER);
+-        musicTitle.setPadding(0, dp(activity, 8), 0, 0);
+-        music.addView(musicTitle);
+-        TextView musicStatus = new TextView(activity);
+-        musicStatus.setText("YouTube Music");
+-        musicStatus.setTextSize(12);
+-        musicStatus.setTextColor(Color.LTGRAY);
+-        musicStatus.setGravity(Gravity.CENTER);
+-        music.addView(musicStatus);
+-        music.setContentDescription("Wróć do muzyki");
+-        music.setFocusable(true);
+-        music.setOnClickListener(v -> {
+-            dialog.dismiss();
+-            request(activity, "RADIO_RETURN_MUSIC", "", false);
+-        });
+-        if (stations.length() % 2 == 0)
++        ScrollView scroll = new ScrollView(activity);
++        scroll.setFillViewport(false);
++        scroll.addView(content, new ScrollView.LayoutParams(-1,-2));
++        int maxHeight = (int)(activity.getResources().getDisplayMetrics().heightPixels * 0.65f);
++        scroll.setLayoutParams(new LinearLayout.LayoutParams(-1,maxHeight));
++        CustomDialog builder = JamUI.createDialog(activity, "Radio internetowe", null, scroll, "Zamknij");
++        Dialog dialog = builder.getDialog();
++
++        LinearLayout row = null;
++        int column = 0;
++        String group = "";
++        for (int i = 0; i < stations.length(); i++) {
++            JSONObject station = stations.optJSONObject(i);
++            if (station == null) continue;
++            String id = station.optString("id");
++            String name = station.optString("name");
++            String category = station.optString("category","RADIO");
++            if (!category.equals(group)) {
++                if (row != null && column == 1) row.addView(new View(activity),new LinearLayout.LayoutParams(0,1,1));
++                group = category;
++                column = 0;
++                TextView heading = new TextView(activity);
++                heading.setText("RELAX".equals(category) ? "RELAX" : "RADIO");
++                heading.setTextColor(Color.LTGRAY);
++                heading.setTextSize(15);
++                heading.setPadding(dp(activity,8),dp(activity,12),0,dp(activity,4));
++                content.addView(heading);
++            }
++            if (column == 0) {
++                row = new LinearLayout(activity);
++                row.setOrientation(LinearLayout.HORIZONTAL);
++                content.addView(row, new LinearLayout.LayoutParams(-1, -2));
++            }
++            LinearLayout tile = new LinearLayout(activity);
++            tile.setOrientation(LinearLayout.VERTICAL);
++            tile.setGravity(Gravity.CENTER);
++            tile.setPadding(dp(activity, 8), dp(activity, 10), dp(activity, 8), dp(activity, 10));
++            GradientDrawable bg = new GradientDrawable();
++            bg.setColor(Color.rgb(38, 38, 38));
++            bg.setCornerRadius(dp(activity, 14));
++            boolean current = selected.equals(id);
++            if (current) bg.setStroke(dp(activity, 2), Color.rgb(255, 75, 96));
++            tile.setBackground(bg);
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
++            lp.setMargins(dp(activity, 5), dp(activity, 5), dp(activity, 5), dp(activity, 5));
++            row.addView(tile, lp);
++            column = (column+1)%2;
++
++            ImageView image = new ImageView(activity);
++            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
++            Bitmap logo = JamRadioLogos.bitmap(id);
++            if (logo != null) image.setImageBitmap(logo);
++            else image.setImageResource(android.R.drawable.ic_media_play);
++            tile.addView(image, new LinearLayout.LayoutParams(dp(activity, 76), dp(activity, 76)));
++
++            TextView title = new TextView(activity);
++            title.setText(name);
++            title.setTextSize(15);
++            title.setTextColor(Color.WHITE);
++            title.setGravity(Gravity.CENTER);
++            title.setPadding(0, dp(activity, 8), 0, 0);
++            tile.addView(title);
++            TextView status = new TextView(activity);
++            status.setText(current ? phaseLabel(phase) : station.optBoolean("mayContainAds") ? "Możliwe reklamy" : id.equals(lastStation) ? "Ostatnio słuchana" : "Na żywo");
++            status.setTextSize(12);
++            status.setTextColor(current ? Color.rgb(255, 100, 120) : Color.LTGRAY);
++            status.setGravity(Gravity.CENTER);
++            tile.addView(status);
++            tile.setContentDescription(name + ", " + status.getText());
++            tile.setFocusable(true);
++            tile.setOnClickListener(v -> {
++                dialog.dismiss();
++                request(activity, "RADIO_PLAY", id, false);
++            });
++        }
++        if (row == null || column == 0) {
++            row = new LinearLayout(activity);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            content.addView(row, new LinearLayout.LayoutParams(-1, -2));
++        }
++        LinearLayout music = new LinearLayout(activity);
++        music.setOrientation(LinearLayout.VERTICAL);
++        music.setGravity(Gravity.CENTER);
++        music.setPadding(dp(activity, 8), dp(activity, 10), dp(activity, 8), dp(activity, 10));
++        GradientDrawable musicBg = new GradientDrawable();
++        musicBg.setColor(Color.rgb(38, 38, 38));
++        musicBg.setCornerRadius(dp(activity, 14));
++        if (selected.isEmpty()) musicBg.setStroke(dp(activity, 2), Color.rgb(255, 75, 96));
++        music.setBackground(musicBg);
++        LinearLayout.LayoutParams musicParams = new LinearLayout.LayoutParams(0, -2, 1);
++        musicParams.setMargins(dp(activity, 5), dp(activity, 5), dp(activity, 5), dp(activity, 5));
++        row.addView(music, musicParams);
++        TextView note = new TextView(activity);
++        note.setText("♫");
++        note.setTextSize(52);
++        note.setTextColor(Color.WHITE);
++        note.setGravity(Gravity.CENTER);
++        music.addView(note, new LinearLayout.LayoutParams(dp(activity, 76), dp(activity, 76)));
++        TextView musicTitle = new TextView(activity);
++        musicTitle.setText("Wróć do muzyki");
++        musicTitle.setTextSize(15);
++        musicTitle.setTextColor(Color.WHITE);
++        musicTitle.setGravity(Gravity.CENTER);
++        musicTitle.setPadding(0, dp(activity, 8), 0, 0);
++        music.addView(musicTitle);
++        TextView musicStatus = new TextView(activity);
++        musicStatus.setText("YouTube Music");
++        musicStatus.setTextSize(12);
++        musicStatus.setTextColor(Color.LTGRAY);
++        musicStatus.setGravity(Gravity.CENTER);
++        music.addView(musicStatus);
++        music.setContentDescription("Wróć do muzyki");
++        music.setFocusable(true);
++        music.setOnClickListener(v -> {
++            dialog.dismiss();
++            request(activity, "RADIO_RETURN_MUSIC", "", false);
++        });
++        if (column == 0)
+             row.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1));
+         dialog.show();
+     }
