@@ -458,7 +458,7 @@ diff --git a/gradle.properties b/gradle.properties
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.2
-+version = 2.5.7
++version = 2.5.8
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java
 new file mode 100644
 --- /dev/null
@@ -537,3 +537,76 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/N
          if (!SHOW_NAVIGATION_BAR_SETTINGS_BUTTON || !YTIconType.SETTINGS.name().equals(lastYTNavigationEnumName)) {
              return;
          }
+diff --git a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt
+--- a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt
++++ b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamPatch.kt
+@@ -11,3 +11,4 @@
+ import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
++import app.morphe.patcher.patch.packageMetadata
+ import app.morphe.patcher.patch.resourceXml
+ import app.morphe.patcher.patch.patch
+@@ -81,6 +82,16 @@
+     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
+ 
+     execute {
++        // 9.35.54: the verified inactivity command shares its semantic anchor
++        // with YouTube's continue-watching patch. Only change the final inactivity
++        // comparison, leaving explicit transport, sleep timer and focus handling intact.
++        if (packageMetadata.versionName == "9.35.54") {
++            val match = MusicInactivityLimitFingerprint.matchAll(1..1).single()
++            val index = match.instructionMatches[6].index
++            val register = match.method.getInstruction<OneRegisterInstruction>(index).registerA
++            match.method.addInstructions(index, "const/16 v$register, -0x1")
++        }
++
+         val baseQueue = resolveJamQueueAbi()
+         val ui = resolveJamUiAbi(baseQueue)
+         val queue = baseQueue.copy(item = baseQueue.item.copy(menuPayload = ui.queueRow.menuPayload))
+diff --git a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/MusicInactivityLimitFingerprint.kt b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/MusicInactivityLimitFingerprint.kt
+new file mode 100644
+--- /dev/null
++++ b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/MusicInactivityLimitFingerprint.kt
+@@ -0,0 +1,43 @@
++package app.morphe.patches.music.interaction.jam
++
++import app.morphe.patcher.Fingerprint
++import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
++import app.morphe.patcher.InstructionLocation.MatchAfterWithin
++import app.morphe.patcher.fieldAccess
++import app.morphe.patcher.literal
++import app.morphe.patcher.methodCall
++import app.morphe.patcher.opcode
++import com.android.tools.smali.dexlib2.AccessFlags
++import com.android.tools.smali.dexlib2.Opcode
++
++// Verified against MYM 9.35.54 DEX. Based on the upstream YouTube
++// InactivityLimitFingerprint (Morphe PR #3580). The final IF_GTZ guards
++// the inactivity-only action; the earlier IF_LEZ is the playback-time gate.
++internal object MusicInactivityLimitFingerprint : Fingerprint(
++    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
++    returnType = "V",
++    parameters = listOf("Ljava/lang/Object;"),
++    filters = listOf(
++        literal(126827209L),
++        fieldAccess(
++            opcode = Opcode.SGET_OBJECT,
++            definingClass = "Ljava/util/concurrent/TimeUnit;",
++            name = "SECONDS"
++        ),
++        methodCall(
++            opcode = Opcode.INVOKE_VIRTUAL,
++            definingClass = "Ljava/util/concurrent/TimeUnit;",
++            name = "toMillis",
++            location = MatchAfterWithin(5)
++        ),
++        opcode(Opcode.CMP_LONG, location = MatchAfterWithin(2)),
++        opcode(Opcode.IF_LEZ, location = MatchAfterImmediately()),
++        fieldAccess(
++            opcode = Opcode.SGET_OBJECT,
++            definingClass = "Ljava/util/concurrent/TimeUnit;",
++            name = "MILLISECONDS",
++            location = MatchAfterImmediately()
++        ),
++        opcode(Opcode.IF_GTZ, location = MatchAfterWithin(20))
++    )
++)
