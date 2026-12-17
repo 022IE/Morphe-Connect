@@ -2,7 +2,7 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/j
 new file mode 100644
 --- /dev/null
 +++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,336 @@
 +package app.morphe.extension.music.patches.jam;
 +
 +import android.app.Activity;
@@ -226,13 +226,50 @@ new file mode 100644
 +                request(activity, "RADIO_PLAY", id, false);
 +            });
 +        }
-+        if (stations.length() % 2 == 1 && row != null) {
++        if (row == null || stations.length() % 2 == 0) {
++            row = new LinearLayout(activity);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            content.addView(row, new LinearLayout.LayoutParams(-1, -2));
++        }
++        LinearLayout music = new LinearLayout(activity);
++        music.setOrientation(LinearLayout.VERTICAL);
++        music.setGravity(Gravity.CENTER);
++        music.setPadding(dp(activity, 8), dp(activity, 10), dp(activity, 8), dp(activity, 10));
++        GradientDrawable musicBg = new GradientDrawable();
++        musicBg.setColor(Color.rgb(38, 38, 38));
++        musicBg.setCornerRadius(dp(activity, 14));
++        if (selected.isEmpty()) musicBg.setStroke(dp(activity, 2), Color.rgb(255, 75, 96));
++        music.setBackground(musicBg);
++        LinearLayout.LayoutParams musicParams = new LinearLayout.LayoutParams(0, -2, 1);
++        musicParams.setMargins(dp(activity, 5), dp(activity, 5), dp(activity, 5), dp(activity, 5));
++        row.addView(music, musicParams);
++        TextView note = new TextView(activity);
++        note.setText("♫");
++        note.setTextSize(52);
++        note.setTextColor(Color.WHITE);
++        note.setGravity(Gravity.CENTER);
++        music.addView(note, new LinearLayout.LayoutParams(dp(activity, 76), dp(activity, 76)));
++        TextView musicTitle = new TextView(activity);
++        musicTitle.setText("Wróć do muzyki");
++        musicTitle.setTextSize(15);
++        musicTitle.setTextColor(Color.WHITE);
++        musicTitle.setGravity(Gravity.CENTER);
++        musicTitle.setPadding(0, dp(activity, 8), 0, 0);
++        music.addView(musicTitle);
++        TextView musicStatus = new TextView(activity);
++        musicStatus.setText("YouTube Music");
++        musicStatus.setTextSize(12);
++        musicStatus.setTextColor(Color.LTGRAY);
++        musicStatus.setGravity(Gravity.CENTER);
++        music.addView(musicStatus);
++        music.setContentDescription("Wróć do muzyki");
++        music.setFocusable(true);
++        music.setOnClickListener(v -> {
++            dialog.dismiss();
++            request(activity, "RADIO_RETURN_MUSIC", "", false);
++        });
++        if (stations.length() % 2 == 0)
 +            row.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1));
-+        }
-+        if (!selected.isEmpty()) {
-+            JamUI.addDialogButton(builder, "Wyłącz radio", false, () ->
-+                    request(activity, "RADIO_STOP", "", false));
-+        }
 +        dialog.show();
 +    }
 +
@@ -421,7 +458,7 @@ diff --git a/gradle.properties b/gradle.properties
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.2
-+version = 2.5.6
++version = 2.5.7
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java
 new file mode 100644
 --- /dev/null
