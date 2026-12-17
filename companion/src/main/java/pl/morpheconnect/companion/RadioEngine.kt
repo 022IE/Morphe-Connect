@@ -16,16 +16,27 @@ import org.json.JSONObject
 /** All MediaPlayer state belongs to the main looper. LAN callers send station IDs, never URLs. */
 internal class RadioEngine(private val context: Context) {
     companion object {
-        private data class Station(val id: String, val name: String, val url: String)
+        private data class Station(val id: String, val name: String, val url: String, val category: String = "RADIO", val mayContainAds: Boolean = false)
         private val stations = listOf(
             Station("zet", "Radio ZET", "https://r.dcs.redcdn.pl/sc/o2/Eurozet/live/audio.livx?audio=5"),
             Station("chillizet", "Chillizet", "https://ch01.cdn.eurozet.pl/chi-net.mp3"),
             Station("plus", "Radio Plus", "https://pl02.cdn.eurozet.pl/plu-waw.mp3"),
             Station("antyradio", "Antyradio", "https://an.cdn.eurozet.pl/ant-waw.mp3"),
-            Station("eska", "Radio ESKA", "https://waw.ic.smcdn.pl/2380-1.mp3")
+            Station("eska", "Radio ESKA", "https://waw.ic.smcdn.pl/2380-1.mp3"),
+            Station("asp", "Ambient Sleeping Pill", "https://radio.stereoscenic.com/asp-s", "RELAX", false),
+            Station("rp_serenity", "RP Serenity", "https://stream.radioparadise.com/serenity", "RELAX", false),
+            Station("soma_drone", "SomaFM Drone Zone", "https://ice5.somafm.com/dronezone-128-mp3", "RELAX", false),
+            Station("soma_space", "SomaFM Deep Space One", "https://ice5.somafm.com/deepspaceone-128-mp3", "RELAX", false),
+            Station("soma_synphaera", "SomaFM Synphaera", "https://ice5.somafm.com/synphaera-128-mp3", "RELAX", false),
+            Station("cotn", "COTN Radio", "https://streaming.smartradio.ch:8510/stream", "RELAX", false),
+            Station("rp_mellow", "RP Mellow Mix", "https://stream.radioparadise.com/mellow-128", "RELAX", false),
+            Station("art_sleep", "Radio Art Sleep", "https://live.radioart.com/fSleep.mp3", "RELAX", true),
+            Station("art_spa", "Radio Art Spa", "https://live.radioart.com/fSpa.mp3", "RELAX", true),
+            Station("art_stress", "Radio Art Stress Relief", "https://live.radioart.com/fStress_relief.mp3", "RELAX", true),
+            Station("art_piano", "Radio Art Solo Piano", "https://live.radioart.com/fSolo_piano.mp3", "RELAX", true)
         )
         fun stationCatalog(): JSONArray = JSONArray().apply {
-            stations.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
+            stations.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("category",it.category).put("mayContainAds",it.mayContainAds)) }
         }
     }
     private val main = Handler(Looper.getMainLooper())
