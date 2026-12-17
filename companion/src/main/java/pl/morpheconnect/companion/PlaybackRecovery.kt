@@ -14,6 +14,7 @@ internal class PlaybackRecovery(private val context: Context) {
     }
     fun radioStopped() { prefs.edit().remove("radio").commit() }
     fun clear() { prefs.edit().clear().commit() }
+    fun hasRadio()=prefs.getString("radio",null)!=null
     fun takeRadio():String? {
         val station=prefs.getString("radio",null)
         if(station!=null)prefs.edit().remove("radio").commit()
