@@ -57,10 +57,6 @@ internal class RemotePlayer(private val context: Context) {
         "LAN_TRANSFER_LOCAL" -> transfer(request,true)
         "LAN_RESUME_TRANSFER" -> finishLocalTransfer(request)
         "SYSTEM_TRANSPORT" -> systemTransport(request)
-        "MODE_SET" -> {
-            check(request.optString("player") == prefs.getString("selected",null)) { "Player selection changed." }
-            selectedCall(request)
-        }
         "LAN_LOCAL", "END" -> {
             pendingLocalTransfer = null
             check(prefs.edit().remove("selected").commit())
