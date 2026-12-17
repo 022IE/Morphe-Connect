@@ -100,7 +100,7 @@ internal class RemoteMediaService : Service() {
         val skipPrev = ready && !isRadio && (nativeActions and PlaybackState.ACTION_SKIP_TO_PREVIOUS)!=0L
         val canSeek = ready && !isRadio && (nativeActions and PlaybackState.ACTION_SEEK_TO)!=0L
         val title = if (!connected) "Odtwarzacz niedostępny" else if(isRadio)
-            radio?.optString("streamTitle")?.ifBlank { radio.optString("name") } ?: "Radio"
+            radio?.optString("streamTitle")?.ifBlank { radio?.optString("name") ?: "Radio" } ?: "Radio"
             else row?.optString("title") ?: "Odtwarzacz Wi-Fi"
         val artist = if (isRadio) radio?.optString("name") ?: "" else row?.optString("artist") ?: ""
         val device = state.optString("deviceName","Odtwarzacz Wi-Fi")
@@ -127,7 +127,7 @@ internal class RemoteMediaService : Service() {
                 val key = receiver+":"+min+":"+limit
                 if (providerKey != key || provider==null) {
                     providerKey=key
-                    provider=object: VolumeProvider(VOLUME_CONTROL_ABSOLUTE,(limit-min).coerceAtLeast(1),current) {
+                    provider=object: VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,(limit-min).coerceAtLeast(1),current) {
                         override fun onSetVolumeTo(value: Int) {
                             if (providerKey==key) send(JSONObject().put("op","VOLUME_SET").put("player",receiver)
                                 .put("volume",(value+min).coerceIn(min,limit)))
