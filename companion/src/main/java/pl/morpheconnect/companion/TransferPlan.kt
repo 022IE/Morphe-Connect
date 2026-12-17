@@ -30,7 +30,8 @@ internal object TransferPlan {
         val items = checkNotNull(lane(state,"items"))
         val autoplay = checkNotNull(lane(state,"autoplay"))
         check(index in items.indices && items[index] == clock.optString("videoId"))
-        check(clock.has("playing") && clock.has("position") && clock.optLong("duration") > 0)
+        check(clock.has("playing") && clock.has("active") && clock.has("position") && clock.optLong("duration") > 0)
+        check(clock.optBoolean("active") == clock.optBoolean("playing")) { "Poczekaj na zakończenie buforowania." }
         // Avoid unbounded wire messages. No artwork, credentials or opaque native objects.
         check(items.size+autoplay.size <= 1000) { "Kolejka jest zbyt długa." }
         return JSONObject().put("source","music").put("items",org.json.JSONArray(items))
