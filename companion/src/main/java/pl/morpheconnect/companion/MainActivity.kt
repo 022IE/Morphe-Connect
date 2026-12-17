@@ -27,6 +27,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var stop: Button
     private lateinit var reveal: Button
     private var codeVisible = false
+    private lateinit var smartButton: Button
+    private val smartPermission = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+        getSharedPreferences("smart_volume", MODE_PRIVATE).edit().putBoolean("enabled", granted).apply()
+        updateSmartButton()
+    }
+
+    private fun updateSmartButton() {
+        if (!::smartButton.isInitialized) return
+        val enabled = getSharedPreferences("smart_volume", MODE_PRIVATE).getBoolean("enabled", false) &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        smartButton.text = if (enabled) "SmartVolume: włączony — wyłącz" else "SmartVolume: włącz wyrównywanie"
+    }
     private var shownStatus: PlayerHostService.Status? = null
     private var shownCodeVisible = false
 
@@ -109,7 +121,27 @@ class MainActivity : ComponentActivity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
-        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, reveal, qr, code)
+        smartButton = Button(this).apply {
+            setOnClickListener {
+                val prefs = getSharedPreferences("smart_volume", MODE_PRIVATE)
+                if (prefs.getBoolean("enabled", false) &&
+                    checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    prefs.edit().putBoolean("enabled", false).apply()
+                    updateSmartButton()
+                } else android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("SmartVolume na odtwarzaczu")
+                    .setMessage("Pomiar RMS i poziomu szczytowego odtwarzanego sygnału. Android wymaga uprawnienia do nagrywania dźwięku; aplikacja nie używa mikrofonu i nie zapisuje nagrań. Włącz tylko na urządzeniu odtwarzającym.")
+                    .setNegativeButton("Anuluj", null)
+                    .setPositiveButton("Włącz") { _, _ ->
+                        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            prefs.edit().putBoolean("enabled", true).apply()
+                            updateSmartButton()
+                        } else smartPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }.show()
+            }
+        }
+        updateSmartButton()
+        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, reveal, qr, code)
             .forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 

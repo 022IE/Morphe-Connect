@@ -35,6 +35,8 @@ internal class RadioEngine(private val context: Context) {
     private var error = ""
     private var retries = 0
     private var closed = false
+    private var smartGain = 1f
+    private var fadeGain = 1f
 
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == main.looper) return block()
@@ -50,6 +52,14 @@ internal class RadioEngine(private val context: Context) {
         .put("playing", phase == "playing").put("error", error)
 
     fun status(): JSONObject = onMain { state() }
+    fun setSmartGain(value: Float, applyNow: Boolean = true) = onMain {
+        smartGain = SmartVolumeMath.clamp(value.toDouble())
+        if (applyNow && phase == "playing") runCatching {
+            val volume = smartGain * fadeGain
+            media?.setVolume(volume, volume)
+        }
+        Unit
+    }
     fun catalog(): JSONArray = JSONArray().apply {
         stations.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
     }
@@ -141,12 +151,14 @@ internal class RadioEngine(private val context: Context) {
                         phase = "paused"
                         error = "Brak zgody systemu na odtwarzanie dźwięku."
                     } else {
+                        fadeGain = 0f
                         p.setVolume(0f, 0f)
                         p.start()
                         for (step in 1..10) {
                             main.postDelayed({
                                 if (ticket == generation && media === p && phase == "playing") {
-                                    val gain = step / 10f
+                                    fadeGain = step / 10f
+                                    val gain = fadeGain * smartGain
                                     runCatching { p.setVolume(gain, gain) }
                                 }
                             }, 120L * step)

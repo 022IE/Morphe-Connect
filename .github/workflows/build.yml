@@ -83,6 +83,8 @@ jobs:
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
+          javac -d endpoint-test-classes companion/src/main/java/pl/morpheconnect/companion/SmartVolumeMath.java morphe/tests/SmartVolumeTest.java
+          java -cp endpoint-test-classes SmartVolumeTest
   native-bundle:
     needs: native-endpoint-test
     runs-on: ubuntu-latest
@@ -108,7 +110,7 @@ jobs:
           git apply ../morphe/wifi-player.patch
           git apply --check ../morphe/radio-ui.patch
           git apply ../morphe/radio-ui.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.10.3 Radio" --no-daemon
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.11 SmartVolume" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect

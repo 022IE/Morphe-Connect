@@ -33,6 +33,8 @@ import javax.net.ssl.SSLSocket
 internal class PlayerHostService : Service() {
     private val player by lazy { LocalPlayer(this) }
     private val radio by lazy { RadioEngine(this) }
+    private val smart by lazy { SmartVolume(this, player, radio) }
+    private val smartWorker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private val nsd by lazy { getSystemService(NsdManager::class.java) }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
@@ -59,6 +61,12 @@ internal class PlayerHostService : Service() {
             multicast = multicastLock("MorpheConnectHost")
             player.bind()
             Thread(::serve, "Morphe LAN listener").start()
+            smartWorker.scheduleWithFixedDelay({
+                if (!closed) synchronized(player) {
+                    if (!closed) runCatching { smart.tick() }
+                        .onFailure { Log.w("SmartVolume", "Measurement unavailable: " + it.javaClass.simpleName) }
+                }
+            }, 1, 1, TimeUnit.SECONDS)
         } catch (e: Exception) {
             fail(e.message ?: "Nie można uruchomić odtwarzacza.")
         }
@@ -153,15 +161,20 @@ internal class PlayerHostService : Service() {
                         val station = request.getString("station")
                         radio.validate(station)
                         pauseNativeMusic()
+                        smart.beforeRadio(station)
                         radioResponse(radio.start(station))
                     }
                     "RADIO_PAUSE" -> radioResponse(radio.pause())
-                    "RADIO_STOP" -> radioResponse(radio.stop())
+                    "RADIO_STOP" -> {
+                        smart.beforeMusic()
+                        radioResponse(radio.stop())
+                    }
                     "RADIO_RETURN_MUSIC" -> returnToMusic()
                     "PLAY_ENDPOINT" -> {
                         val raw = request.getString("endpoint")
                         require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
                         require(raw.matches(Regex("[A-Za-z0-9+/]+={0,2}"))) { "Nieprawidłowe polecenie." }
+                        if (radio.status().optBoolean("active")) smart.beforeMusic()
                         radio.stop()
                         player.call(request)
                     }
@@ -177,12 +190,16 @@ internal class PlayerHostService : Service() {
                     in playbackOps -> {
                         val op = request.getString("op")
                         if (op == "PLAY" && (!request.has("playing") || request.optBoolean("playing")) ||
-                            op == "SKIP_NEXT" || op == "SKIP_PREVIOUS") radio.stop()
+                            op == "SKIP_NEXT" || op == "SKIP_PREVIOUS") {
+                            if (radio.status().optBoolean("active")) smart.beforeMusic()
+                            radio.stop()
+                        }
                         if (op == "SEEK" && radio.status().optBoolean("active"))
                             playerError("Radio na żywo nie obsługuje przewijania.")
                         else player.call(request)
                     }
                     "PLAY_VIDEO" -> {
+                        if (radio.status().optBoolean("active")) smart.beforeMusic()
                         radio.stop()
                         playVideo(request)
                     }
@@ -206,6 +223,7 @@ internal class PlayerHostService : Service() {
     /** Stop the radio, then resume the still-current native item without replacing its queue. */
     private fun returnToMusic(): JSONObject {
         val wasRadio = radio.status().optBoolean("active")
+        if (wasRadio) smart.beforeMusic()
         radio.stop()
         if (!wasRadio) return radioResponse(radio.status())
         repeat(3) {
@@ -357,6 +375,8 @@ internal class PlayerHostService : Service() {
         runCatching { listener?.close() }
         connections.forEach { runCatching { it.close() } }
         workers.shutdownNow()
+        smartWorker.shutdownNow()
+        smart.releaseOnShutdown()
         radio.close()
         player.close()
         if (hostStatus.active) hostStatus = Status()

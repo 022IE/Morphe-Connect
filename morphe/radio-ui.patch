@@ -458,7 +458,7 @@ diff --git a/gradle.properties b/gradle.properties
  # Extensions are Java only. Prevents adding the Kotlin stdlib.
  kotlin.stdlib.default.dependency = false
 -version = 2.5.2
-+version = 2.5.8
++version = 2.5.9
 diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadioLogos.java
 new file mode 100644
 --- /dev/null
@@ -610,3 +610,124 @@ new file mode 100644
 +        opcode(Opcode.IF_GTZ, location = MatchAfterWithin(20))
 +    )
 +)
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/sonos/SonosCastPatch.java
+@@ -124,10 +124,12 @@
+      */
+     public static int setVolume(AudioTrack track, float volume) {
+         if (!Settings.SONOS_CAST.get()) {
+-            return track.setVolume(volume);
++            return app.morphe.extension.music.patches.jam.NativeSmartVolume.setVolume(track, volume);
+         }
+ 
+-        return track.setVolume(SonosCastManager.onPlayerVolume(track, volume));
++        float routed = SonosCastManager.onPlayerVolume(track, volume);
++        if (isStreamingToSpeaker()) return track.setVolume(routed);
++        return app.morphe.extension.music.patches.jam.NativeSmartVolume.setVolume(track, routed);
+     }
+ 
+     /**
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+@@ -217,6 +217,7 @@
+         String op = r.getString("op");
+         if ("HELLO".equals(op)) return new JSONObject().put("ok", true);
+         if ("SNAPSHOT".equals(op)) return snapshot();
++        if ("SMART_VOLUME_NATIVE".equals(op)) return NativeSmartVolume.control(r);
+         if (
+                 !Arrays.asList(
+                         "ADD",
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeSmartVolume.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeSmartVolume.java
+new file mode 100644
+--- /dev/null
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/NativeSmartVolume.java
+@@ -0,0 +1,87 @@
++package app.morphe.extension.music.patches.jam;
++
++import android.media.AudioTrack;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import java.util.WeakHashMap;
++import java.util.Iterator;
++import java.util.Map;
++import org.json.JSONObject;
++import app.morphe.extension.music.patches.sonos.SonosCastPatch;
++
++/** Attenuation on top of the original sink volume, including native normalization and ducking.
++ * A short lease prevents a crashed or disconnected Companion from leaving the player attenuated.
++ */
++public final class NativeSmartVolume {
++    private static final WeakHashMap<AudioTrack, Float> tracks = new WeakHashMap<>();
++    private static final Handler main = new Handler(Looper.getMainLooper());
++    private static float gain = 1f;
++    private static long expires;
++    private static final Runnable timeout = NativeSmartVolume::expire;
++    private NativeSmartVolume() {}
++
++    private static boolean local() {
++        return !SonosCastPatch.isStreamingToSpeaker() && !JamUI.participant();
++    }
++
++    public static synchronized int setVolume(AudioTrack track, float base) {
++        if (!local()) return track.setVolume(base);
++        if (track.getState() == AudioTrack.STATE_INITIALIZED)
++            tracks.put(track, base);
++        return track.setVolume(base * effective());
++    }
++
++    private static float effective() {
++        return local() && SystemClock.elapsedRealtime() < expires ? gain : 1f;
++    }
++
++    private static void apply() {
++        if (!local()) return;
++        float scale = effective();
++        Iterator<Map.Entry<AudioTrack, Float>> iterator = tracks.entrySet().iterator();
++        while (iterator.hasNext()) {
++            Map.Entry<AudioTrack, Float> entry = iterator.next();
++            AudioTrack track = entry.getKey();
++            try {
++                if (track == null || track.getState() != AudioTrack.STATE_INITIALIZED) iterator.remove();
++                else track.setVolume(entry.getValue() * scale);
++            } catch (RuntimeException error) { iterator.remove(); }
++        }
++    }
++
++    private static synchronized void expire() {
++        if (SystemClock.elapsedRealtime() < expires) {
++            main.postDelayed(timeout, Math.max(1L, expires - SystemClock.elapsedRealtime()));
++            return;
++        }
++        gain = 1f;
++        expires = 0;
++        apply();
++    }
++
++    static synchronized JSONObject control(JSONObject request) throws Exception {
++        if (request.has("gain")) {
++            double next = request.getDouble("gain");
++            if (!Double.isFinite(next) || next < 0.25 || next > 1.0)
++                throw new IllegalArgumentException("Invalid SmartVolume gain");
++            float old = effective();
++            gain = (float) next;
++            expires = SystemClock.elapsedRealtime() + 15000L;
++            main.removeCallbacks(timeout);
++            main.postDelayed(timeout, 15000L);
++            if (Math.abs(old - effective()) > 0.001f) apply();
++        }
++        boolean supported = false;
++        for (AudioTrack track : tracks.keySet()) {
++            if (track != null && track.getState() == AudioTrack.STATE_INITIALIZED) {
++                supported = true;
++                break;
++            }
++        }
++        boolean playing = false;
++        try { playing = JamClock.snapshot().optBoolean("playing"); } catch (Exception ignored) {}
++        return new JSONObject().put("ok", true).put("supported", supported && local())
++                .put("playing", playing && local()).put("gain", effective());
++    }
++}

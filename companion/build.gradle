@@ -1,6 +1,6 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android { namespace 'pl.morpheconnect.companion'; compileSdk 34
- defaultConfig { applicationId 'pl.morpheconnect.companion'; minSdk 26; targetSdk 34; versionCode 12; versionName '0.10.2-radio' }
+ defaultConfig { applicationId 'pl.morpheconnect.companion'; minSdk 26; targetSdk 34; versionCode 13; versionName '0.11-smartvolume' }
 }
 
 android {
