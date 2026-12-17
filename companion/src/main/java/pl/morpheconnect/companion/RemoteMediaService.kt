@@ -31,6 +31,10 @@ internal class RemoteMediaService : Service() {
     private var providerKey = ""
     private var selected = ""
     private var signature = ""
+    private val artWorker=Executors.newSingleThreadExecutor()
+    private var artKey=""
+    private var cover:android.graphics.Bitmap?=null
+    private var notificationRefresh:(()->Unit)?=null
     private val commandPending = AtomicBoolean()
     private var closed = false
 
@@ -142,19 +146,35 @@ internal class RemoteMediaService : Service() {
             }
         }
         session.isActive = connected || provider != null
-        val sig = listOf(title,artist,device,playing,ready,skipNext,skipPrev,selected,connected,clock?.optLong("duration",0L)).joinToString("|")
+        val key=if(connected && !isRadio) row?.optString("videoId").orEmpty() else ""
+        if(key!=artKey) {
+            artKey=key; cover=null
+            if(key.matches(Regex("[A-Za-z0-9_-]{11}"))) artWorker.execute {
+                val bmp=runCatching {
+                    val c=java.net.URL("https://i.ytimg.com/vi/"+key+"/mqdefault.jpg").openConnection() as java.net.HttpURLConnection
+                    try { c.connectTimeout=4000;c.readTimeout=4000;c.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) } } finally { c.disconnect() }
+                }.getOrNull()
+                main.post { if(!closed && artKey==key && bmp!=null){cover=bmp;notificationRefresh?.invoke()} }
+            }
+        }
+        val sig = listOf(title,artist,device,playing,ready,skipNext,skipPrev,selected,connected,clock?.optLong("duration",0L),key).joinToString("|")
         if (sig == signature) return
         signature=sig
-        session.setMetadata(MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE,title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST,artist)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM,device)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION,if(isRadio) -1L else clock?.optLong("duration",0L) ?: 0L).build())
-        getSystemService(NotificationManager::class.java).notify(23,notification(title,artist.ifBlank { device },playing,ready,selected,skipPrev,skipNext))
+        notificationRefresh = {
+            val metadata=MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE,title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST,artist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM,device)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION,if(isRadio) -1L else clock?.optLong("duration",0L) ?: 0L)
+            cover?.let { metadata.putBitmap(MediaMetadata.METADATA_KEY_ART,it).putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,it) }
+            session.setMetadata(metadata.build())
+            getSystemService(NotificationManager::class.java).notify(23,notification(title,artist.ifBlank { device },playing,ready,selected,skipPrev,skipNext))
+        }
+        notificationRefresh?.invoke()
     }
 
     private fun openPlayer(): PendingIntent {
-        val open = packageManager.getLaunchIntentForPackage(MORPHE_PACKAGE) ?: Intent(this,MainActivity::class.java)
+        val open = Intent(this,DashboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(this,24,open,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
@@ -165,7 +185,9 @@ internal class RemoteMediaService : Service() {
     private fun notification(title:String,subtitle:String,playing:Boolean,ready:Boolean,receiver:String,
                              previous:Boolean=false,next:Boolean=false): Notification {
         val builder = Notification.Builder(this,"remote_media")
-            .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText(subtitle)
+            .setSmallIcon(R.drawable.ic_mcc_wave).setContentTitle(title).setContentText(subtitle)
+            .setColor(0xfff6b04c.toInt()).setColorized(true).setVisibility(Notification.VISIBILITY_PUBLIC)
+        cover?.let { builder.setLargeIcon(it) }
             .setContentIntent(openPlayer()).setOnlyAlertOnce(true).setOngoing(true)
         var count=0
         if(previous) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous,"Poprzedni",command("SKIP_PREVIOUS",receiver,31)).build()); count++ }
@@ -181,6 +203,8 @@ internal class RemoteMediaService : Service() {
         closed=true
         running=false
         worker.shutdownNow()
+        artWorker.shutdownNow()
+        notificationRefresh=null
         session.isActive=false
         session.release()
         super.onDestroy()
