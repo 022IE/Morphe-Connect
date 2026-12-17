@@ -91,6 +91,8 @@ class MainActivity : ComponentActivity() {
             text = "Zatrzymaj udostępnianie"
             setOnClickListener {
                 getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", false).apply()
+                PlaybackRecovery.disarm(this@MainActivity)
+                SleepPolicy(this@MainActivity).clear()
                 stopService(Intent(this@MainActivity, PlayerHostService::class.java))
             }
         }
@@ -177,7 +179,22 @@ class MainActivity : ComponentActivity() {
             text = "Diagnostyka"
             setOnClickListener { showDiagnostics() }
         }
-        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, name, schedule, reveal, qr, code, diagnostic)
+        val fade=android.widget.Switch(this).apply {
+            text="SmartFade — płynne przejścia"
+            val prefs=getSharedPreferences("host_config",MODE_PRIVATE)
+            isChecked=prefs.getBoolean("smart_fade",true)
+            setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("smart_fade",checked).apply() }
+        }
+        val recovery=android.widget.Switch(this).apply {
+            text="SmartRecovery — odzyskiwanie odtwarzania"
+            val prefs=getSharedPreferences("host_config",MODE_PRIVATE)
+            isChecked=prefs.getBoolean("smart_recovery",false)
+            setOnCheckedChangeListener { _,checked ->
+                prefs.edit().putBoolean("smart_recovery",checked).commit()
+                if(!checked)PlaybackRecovery.disarm(this@MainActivity)
+            }
+        }
+        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, fade, recovery, name, schedule, reveal, qr, code, diagnostic)
             .forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 
