@@ -183,11 +183,13 @@ internal class RadioEngine(private val context: Context) {
                         recovery.clear()
                         error = "Brak zgody systemu na odtwarzanie dźwięku."
                     } else {
-                        fadeGain = 0f
-                        p.setVolume(0f, 0f)
+                        val fadeEnabled=context.getSharedPreferences("host_config",Context.MODE_PRIVATE).getBoolean("smart_fade",true)
+                        fadeGain = if(fadeEnabled) 0f else 1f
+                        val initial=smartGain*fadeGain*policyGain
+                        p.setVolume(initial, initial)
                         p.start()
                         recovery.radioStarted(station.id)
-                        for (step in 1..10) {
+                        if(fadeEnabled)for (step in 1..10) {
                             main.postDelayed({
                                 if (ticket == generation && media === p && phase == "playing") {
                                     fadeGain = step / 10f
