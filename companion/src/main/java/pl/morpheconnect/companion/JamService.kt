@@ -25,7 +25,7 @@ class JamService: Service() {
  val result = when (op) {
      "HELLO" -> JSONObject().put("ok", true)
      "VIEW", "END", "PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS", "ADD", "PLAY_NEXT", "REMOVE", "MOVE", "PLAY_ENDPOINT",
-     "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL", "VOLUME_ADJUST", "VOLUME_SET", "LAN_TRANSFER", "LAN_TRANSFER_LOCAL", "LAN_RESUME_TRANSFER", "MODE_SET",
+     "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL", "VOLUME_ADJUST", "VOLUME_SET", "LAN_TRANSFER", "LAN_TRANSFER_LOCAL", "LAN_RESUME_TRANSFER",
      "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> try {
          remote.call(request)
      } catch (e: IllegalArgumentException) {
