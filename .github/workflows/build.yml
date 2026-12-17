@@ -84,6 +84,8 @@ jobs:
           git -C upstream apply "$PWD/morphe/reliability.patch"
           git -C upstream apply --check "$PWD/morphe/connect-v2.patch"
           git -C upstream apply "$PWD/morphe/connect-v2.patch"
+          git -C upstream apply --check "$PWD/morphe/transport-v3.patch"
+          git -C upstream apply "$PWD/morphe/transport-v3.patch"
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
@@ -120,6 +122,8 @@ jobs:
           git apply ../morphe/reliability.patch
           git apply --check ../morphe/connect-v2.patch
           git apply ../morphe/connect-v2.patch
+          git apply --check ../morphe/transport-v3.patch
+          git apply ../morphe/transport-v3.patch
           ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.13 Connect V2" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
