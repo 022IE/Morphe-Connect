@@ -314,10 +314,6 @@ internal class PlayerHostService : Service() {
                     }
                     "HELLO", "SNAPSHOT" -> snapshot(request)
                     "TRANSFER_STATE", "TRANSFER_PREPARE", "TRANSFER_PAUSE", "TRANSFER_RESUME" -> transferCommand(request)
-                    "MODE_SET" -> {
-                        if (radio.status().optBoolean("active")) playerError("Niedostępne podczas radia.")
-                        else player.call(request)
-                    }
                     "VOLUME_SET" -> setVolume(request.getInt("volume"))
                     in playbackOps -> {
                         val op = request.getString("op")
