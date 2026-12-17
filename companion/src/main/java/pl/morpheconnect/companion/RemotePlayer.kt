@@ -25,6 +25,20 @@ internal class RemotePlayer(private val context: Context) {
     private val discovery = PlayerDiscovery(context)
     private var players = emptyMap<String, PlayerDiscovery.Player>()
     private var endpoint: NsdServiceInfo? = null
+    private var retryAt = 0L
+    private var failures = 0
+    private val diagnostics = context.getSharedPreferences("connection_state", Context.MODE_PRIVATE)
+
+    private fun connection(state: String, latency: Long = -1L, error: String = "") {
+        diagnostics.edit().putString("state", state).putLong("latency", latency)
+            .putString("error", error.take(200)).apply()
+    }
+
+    private fun localRadio(request: JSONObject): JSONObject =
+        PlayerHostService.localCommand(context, request)
+
+    private fun resetConnection() { endpoint = null; failures = 0; retryAt = 0L }
+
 
     @Synchronized
     fun call(request: JSONObject): JSONObject = when (request.getString("op")) {
@@ -32,12 +46,16 @@ internal class RemotePlayer(private val context: Context) {
         "LAN_SELECT" -> select(request)
         "LAN_LOCAL", "END" -> {
             check(prefs.edit().remove("selected").commit())
-            endpoint = null
+            resetConnection()
+            connection("local")
             idleView()
         }
         "VIEW" -> view()
         "LAN_SNAPSHOT" -> selectedCall(JSONObject().put("op", "SNAPSHOT"))
-        "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> selectedCall(request)
+        "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> {
+            if (prefs.getString("selected", null) == null) localRadio(request)
+            else selectedCall(request)
+        }
         "VOLUME_ADJUST" -> {
             require(request.getString("player") == prefs.getString("selected", null)) { "Player selection changed." }
             selectedCall(request, timeoutMs = 4000)
@@ -51,8 +69,12 @@ internal class RemotePlayer(private val context: Context) {
         else -> playerError("Nieobsługiwana operacja.")
     }
 
-    private fun idleView() = JSONObject().put("ok", true)
-        .put("session", JSONObject().put("role", "Idle").put("paired", true))
+    private fun idleView(): JSONObject {
+        val state = runCatching { localRadio(JSONObject().put("op", "RADIO_STATUS")) }
+            .getOrElse { JSONObject().put("ok", true) }
+        return state.put("session", JSONObject().put("role", "Idle").put("paired", true))
+            .put("connection", "local")
+    }
 
     private fun participantSession(id: String) = JSONObject()
         .put("role", "Participant").put("paired", true).put("lan", true)
@@ -61,14 +83,11 @@ internal class RemotePlayer(private val context: Context) {
 
     private fun view(): JSONObject {
         val id = prefs.getString("selected", null) ?: return idleView()
-        val snapshot = try {
-            selectedCall(JSONObject().put("op", "SNAPSHOT"), timeoutMs = 4000)
-        } catch (_: Exception) {
-            playerError("Odtwarzacz Wi-Fi niedostępny.")
-        }
-        // Elapsed realtime is device-local. Stamp the sample on the controller.
+        val snapshot = selectedCall(JSONObject().put("op", "SNAPSHOT"), timeoutMs = 4000, polling = true)
         snapshot.optJSONObject("clock")?.put("receivedAt", android.os.SystemClock.elapsedRealtime())
-        return snapshot.put("session", participantSession(id))
+        val state = diagnostics.getString("state", "connecting")
+        return snapshot.put("session", participantSession(id)).put("connection", state)
+            .put("latencyMs", diagnostics.getLong("latency", -1L))
     }
 
     fun playVideo(videoId: String): JSONObject {
@@ -104,21 +123,48 @@ internal class RemotePlayer(private val context: Context) {
         val address = resolve(id, usePreviousScan = true)
         val hello = exchange(address, code, JSONObject().put("op", "HELLO"))
         if (!hello.optBoolean("ok")) return hello
+        // A successful explicit switch must not leave the controller's local radio playing.
+        val stopped = localRadio(JSONObject().put("op", "RADIO_STOP"))
+        check(stopped.optBoolean("ok")) { "Nie udało się zatrzymać lokalnego radia." }
         check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
+        failures = 0
+        retryAt = 0L
+        connection("connected")
         endpoint = address
         // Publish the remote role immediately, even when its queue has not initialized.
-        return hello.put("session", participantSession(id))
+        return hello.put("session", participantSession(id)).put("connection", "connected")
     }
 
-    private fun selectedCall(command: JSONObject, timeoutMs: Int = 25000): JSONObject {
-        val id = checkNotNull(prefs.getString("selected", null)) { "Wybierz Note 4 w Morphe → Sterowanie Jam → Odtwarzacz Wi-Fi." }
-        val code = PlayerCode.parse(checkNotNull(prefs.getString("code.$id", null)))
-        val address = endpoint ?: resolve(id).also { endpoint = it }
+    private fun selectedCall(command: JSONObject, timeoutMs: Int = 25000, polling: Boolean = false): JSONObject {
+        val id = checkNotNull(prefs.getString("selected", null)) { "Wybierz odtwarzacz Wi-Fi w MYM." }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (polling && now < retryAt) return playerError("Ponowne łączenie z odtwarzaczem…")
         return try {
-            exchange(address, code, command, timeoutMs)
-        } catch (_: IOException) {
+            val code = PlayerCode.parse(checkNotNull(prefs.getString("code.$id", null)))
+            if (endpoint == null) connection("connecting")
+            val address = endpoint ?: resolve(id).also { endpoint = it }
+            val started = android.os.SystemClock.elapsedRealtime()
+            val response = exchange(address, code, command, timeoutMs)
+            failures = 0
+            retryAt = 0L
+            connection("connected", android.os.SystemClock.elapsedRealtime() - started)
+            response.put("connection", "connected")
+            response.optJSONObject("radio")?.let {
+                diagnostics.edit().putString("source", if (it.optBoolean("active")) it.optString("name") else "Muzyka")
+                    .putString("phase", it.optString("phase")).apply()
+            }
+            response.optJSONObject("smartVolume")?.let {
+                diagnostics.edit().putString("smart", it.toString()).apply()
+            }
+            response
+        } catch (error: Exception) {
             endpoint = null
-            playerError("Brak odpowiedzi od odtwarzacza. Odśwież jego stan.")
+            failures = (failures + 1).coerceAtMost(5)
+            retryAt = android.os.SystemClock.elapsedRealtime() + minOf(15000L, 1000L shl failures)
+            connection("disconnected", error = error.javaClass.simpleName)
+            // Never replay mutations: the host may already have executed the command.
+            playerError("Odtwarzacz niedostępny. Sterowanie pozostaje zdalne.")
+                .put("connection", "disconnected")
         }
     }
 

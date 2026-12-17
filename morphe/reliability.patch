@@ -1,0 +1,459 @@
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamClock.java
+@@ -369,6 +369,43 @@
+         return sample != null && sample.optBoolean("playbackControl");
+     }
+ 
++    /** Local radio handoff must work even before the native queue has been created. */
++    static JSONObject localMusicState() throws Exception {
++        FutureTask<JSONObject> task = new FutureTask<>(() -> {
++            MediaController c = controller;
++            PlaybackState state = c == null ? null : c.getPlaybackState();
++            int value = state == null ? PlaybackState.STATE_NONE : state.getState();
++            String video = VideoInformation.getVideoId();
++            boolean hasTrack = video != null && !video.isEmpty() && state != null;
++            boolean active = value == PlaybackState.STATE_PLAYING ||
++                    value == PlaybackState.STATE_BUFFERING || value == PlaybackState.STATE_CONNECTING;
++            return new JSONObject().put("ok", true).put("hasTrack", hasTrack)
++                    .put("active", active).put("playing", value == PlaybackState.STATE_PLAYING)
++                    .put("videoId", video == null ? "" : video)
++                    .put("position", state == null ? 0L : state.getPosition());
++        });
++        Utils.runOnMainThread(task);
++        try { return task.get(5, TimeUnit.SECONDS); } finally { task.cancel(false); }
++    }
++
++    static JSONObject localMusicTransport(JSONObject request) throws Exception {
++        final boolean play = request.getBoolean("playing");
++        final String video = request.optString("videoId");
++        FutureTask<JSONObject> task = new FutureTask<>(() -> {
++            MediaController c = controller;
++            PlaybackState state = c == null ? null : c.getPlaybackState();
++            if (JamUI.lanSelected()) return JamBridgeService.error("Local transport disabled while controlling a remote host");
++            if (state == null) return play ? JamBridgeService.error("No native music selected") : new JSONObject().put("ok", true);
++            String current = VideoInformation.getVideoId();
++            if (!video.isEmpty() && !video.equals(current)) return JamBridgeService.error("Host track changed");
++            if (play && (current == null || current.isEmpty())) return JamBridgeService.error("No native music selected");
++            if (play) c.getTransportControls().play(); else c.getTransportControls().pause();
++            return new JSONObject().put("ok", true);
++        });
++        Utils.runOnMainThread(task);
++        try { return task.get(5, TimeUnit.SECONDS); } finally { task.cancel(false); }
++    }
++
+     /** Apply an explicit state to the current host item without selecting or restarting it. */
+     static void setHostPlaying(String video, long itemId, boolean playing)
+             throws Exception {
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamBridgeService.java
+@@ -218,6 +218,8 @@
+         if ("HELLO".equals(op)) return new JSONObject().put("ok", true);
+         if ("SNAPSHOT".equals(op)) return snapshot();
+         if ("SMART_VOLUME_NATIVE".equals(op)) return NativeSmartVolume.control(r);
++        if ("LOCAL_MUSIC_STATE".equals(op)) return JamClock.localMusicState();
++        if ("LOCAL_MUSIC_TRANSPORT".equals(op)) return JamClock.localMusicTransport(r);
+         if (
+                 !Arrays.asList(
+                         "ADD",
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamRadio.java
+@@ -29,7 +29,7 @@
+     private JamRadio() {}
+ 
+     static JSONObject state() {
+-        return JamUI.lanSelected() ? JamUI.latest.optJSONObject("radio") : null;
++        return JamUI.latest.optJSONObject("radio");
+     }
+ 
+     static boolean active() {
+@@ -39,14 +39,14 @@
+ 
+     static String title() {
+         JSONObject r = state();
+-        return r == null ? "" : r.optString("name");
++        return r == null ? "" : r.optString("streamTitle", "").isEmpty() ? r.optString("name") : r.optString("streamTitle");
+     }
+ 
+     static String subtitle() {
+         JSONObject r = state();
+         if (r == null) return "Radio internetowe";
+         switch (r.optString("phase")) {
+-            case "playing": return "Radio na żywo";
++            case "playing": return r.optString("name") + " · na żywo";
+             case "connecting": return "Łączenie…";
+             case "retrying": return "Ponowne łączenie…";
+             case "paused": return "Radio · wstrzymano";
+@@ -63,6 +63,7 @@
+     static void refresh() {
+         JSONObject r = state();
+         String key = r == null ? "" : r.toString();
++        JamArtwork.radio(r != null && r.optBoolean("active") ? r.optString("station") : "");
+         if (key.equals(displayed)) return;
+         displayed = key;
+         JamPlayerState.refresh();
+@@ -145,10 +146,6 @@
+     }
+ 
+     static void open(Activity activity) {
+-        if (!JamUI.lanSelected()) {
+-            Utils.showToastLong("Najpierw wybierz odtwarzacz Wi-Fi w MYM.");
+-            return;
+-        }
+         JamUI.call(activity, JamUI.command("RADIO_STATUS"), response -> {
+             if (usable(activity) && check(response)) panel(activity, response);
+         });
+@@ -163,6 +160,8 @@
+         }
+         String selected = radio == null ? "" : radio.optString("station");
+         String phase = radio == null ? "" : radio.optString("phase");
++        JSONObject remembered = response.optJSONObject("remembered");
++        String lastStation = remembered == null ? "" : remembered.optString("station");
+         LinearLayout content = new LinearLayout(activity);
+         content.setOrientation(LinearLayout.VERTICAL);
+         content.setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6));
+@@ -209,7 +208,7 @@
+             title.setPadding(0, dp(activity, 8), 0, 0);
+             tile.addView(title);
+             TextView status = new TextView(activity);
+-            status.setText(current ? phaseLabel(phase) : "Na żywo");
++            status.setText(current ? phaseLabel(phase) : id.equals(lastStation) ? "Ostatnio słuchana" : "Na żywo");
+             status.setTextSize(12);
+             status.setTextColor(current ? Color.rgb(255, 100, 120) : Color.LTGRAY);
+             status.setGravity(Gravity.CENTER);
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+@@ -127,6 +127,14 @@
+     ) {
+         capture(owner);
+         if (JamRadio.interceptEndpoint(bytes)) return true;
++        if (!JamUI.lanSelected() && JamRadio.active() && QueueCommand.isLanPlayback(bytes)) {
++            Activity activity = JamUI.activity(null);
++            if (activity != null) JamUI.call(activity, JamUI.command("RADIO_STOP"), response -> {
++                if (response.optBoolean("ok")) owner.patch_jamDispatch(endpoint, map);
++                else Utils.showToastLong(response.optString("error"));
++            });
++            return true;
++        }
+         if (JamUI.lanSelected() && QueueCommand.isLanPlayback(bytes)) {
+             try {
+                 byte[] endpointBytes = QueueCommand.forwardWatch(bytes);
+@@ -162,7 +170,13 @@
+ 
+     @SuppressWarnings("unused")
+     public static boolean queueTap(Object item) {
+-        if (!participant()) return false;
++        if (!participant()) {
++            if (JamRadio.active()) {
++                Activity activity = JamUI.activity(null);
++                if (activity != null) JamUI.edit(activity, JamUI.command("RADIO_STOP"));
++            }
++            return false;
++        }
+         if (JamMirror.selection(item) < 0) {
+             Utils.runOnMainThread(() -> {
+                 Activity activity = JamUI.activity(null);
+@@ -207,8 +221,8 @@
+     }
+ 
+     private static boolean playButtonSafely(View view) {
++        if (JamRadio.handleButton(view)) return true;
+         if (!participant()) return false;
+-        if (JamRadio.handleButton(view)) return true;
+         String name = buttonName(view);
+         if (
+                 "player_control_next_button".equals(name) ||
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamArtwork.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamArtwork.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamArtwork.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamArtwork.java
+@@ -46,6 +46,8 @@
+ 
+     @Nullable
+     private static Bitmap picture;
++    private static String radioStation = "";
++    private static Bitmap radioPicture;
+ 
+     private static void retain(ImageView view) {
+         if (!originals.containsKey(view)) originals.put(
+@@ -66,6 +68,7 @@
+                     ? null
+                     : new BitmapDrawable(view.getResources(), local)
+             );
++            if (radioPicture != null) { retain(view); return radioPicture; }
+             return local;
+         }
+         // Native refreshes can now refer to the mirrored item. Keep the pre-Jam image,
+@@ -74,10 +77,30 @@
+             view,
+             localArtwork.get(view)
+         );
+-        return picture == null ? local : picture;
++        return radioPicture != null ? radioPicture : picture == null ? local : picture;
++    }
++
++    static void radio(String station) {
++        if (station.equals(radioStation)) return;
++        boolean wasRadio = !radioStation.isEmpty();
++        radioStation = station;
++        radioPicture = station.isEmpty() ? null : JamRadioLogos.bitmap(station);
++        if (radioPicture != null) {
++            for (ImageView view : new ArrayList<>(views)) {
++                if (view == null) continue;
++                retain(view);
++                view.setImageBitmap(radioPicture);
++            }
++        } else if (wasRadio) {
++            if (JamUI.lanSelected() && picture != null) {
++                for (ImageView view : new ArrayList<>(views)) if (view != null) view.setImageBitmap(picture);
++            } else clear();
++            JamPlayback.refresh();
++        }
+     }
+ 
+     static void clear() {
++        if (radioPicture != null) return;
+         if (url.isEmpty() && picture == null && originals.isEmpty()) return;
+         generation++;
+         url = "";
+@@ -178,7 +201,8 @@
+                     JamPalette.update(result);
+                     for (ImageView view : new ArrayList<>(views)) {
+                         retain(view);
+-                        if (result != null) view.setImageBitmap(result);
++                        if (radioPicture != null) view.setImageBitmap(radioPicture);
++                        else if (result != null) view.setImageBitmap(result);
+                     }
+                 });
+             } catch (Exception e) {
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamUI.java
+@@ -73,6 +73,7 @@
+     private static ServiceConnection connection;
+     static volatile JSONObject latest = new JSONObject();
+     private static final AtomicLong stateEpoch = new AtomicLong(0);
++    private static final AtomicLong mutationEpoch = new AtomicLong(0);
+     private static volatile boolean joining;
+     static int pending;
+ 
+@@ -100,6 +101,25 @@
+     }
+ 
+     private static void publish(JSONObject value) {
++        if (lanMode && !value.has("session")) {
++            try {
++                JSONObject previous = new JSONObject(latest.toString());
++                previous.put("connection", "disconnected");
++                previous.put("ok", false);
++                previous.put("error", value.optString("error"));
++                value = previous;
++            } catch (Exception ignored) {}
++        }
++        // Keep last known remote data across a transport failure, never switch to local mode.
++        if (lanMode && "disconnected".equals(value.optString("connection"))) {
++            try {
++                JSONObject previous = new JSONObject(latest.toString());
++                for (java.util.Iterator<String> it = value.keys(); it.hasNext();) {
++                    String key = it.next(); previous.put(key, value.get(key));
++                }
++                value = previous;
++            } catch (Exception ignored) {}
++        }
+         latest = value;
+         JSONObject session = value.optJSONObject("session");
+         if (session != null) {
+@@ -119,6 +139,7 @@
+         JamClock.accept(value);
+         JamMirror.accept(application, value);
+         JamRadio.refresh();
++        JamCastIndicator.refresh();
+         notifyState();
+     }
+ 
+@@ -227,6 +248,7 @@
+ 
+     public static boolean onLanCastClick(View button) {
+         if (!ENABLED) return false;
++        JamCastIndicator.register(button);
+         Activity a = activity(button.getContext());
+         if (a == null || a.isFinishing() || a.isDestroyed()) return false;
+         if (capability(a).isEmpty()) {
+@@ -244,10 +266,12 @@
+     public static void install(Activity a) {
+         if (!ENABLED) return;
+         JamLanVolume.install(a);
++        JamCastIndicator.install(a);
+         Utils.runOnMainThread(() -> {
+             try {
+                 application = a.getApplicationContext();
+                 lanMode = application.getSharedPreferences("jam", 0).getBoolean("lanMode", false);
++                JamCastIndicator.refresh();
+                 if (lanMode) JamClock.participation(true);
+                 if (!capability(a).isEmpty()) {
+                     bind(a);
+@@ -308,6 +332,7 @@
+                 ) {
+                     inFlight = true;
+                     final long epoch = stateEpoch.get();
++                    final long mutation = mutationEpoch.get();
+                     updates.execute(() -> {
+                         JSONObject value;
+                         try {
+@@ -324,7 +349,7 @@
+                         JSONObject received = value;
+                         Utils.runOnMainThread(() -> {
+                             inFlight = false;
+-                            if (epoch != stateEpoch.get() || joining) return;
++                            if (epoch != stateEpoch.get() || mutation != mutationEpoch.get() || joining) return;
+                             publish(received);
+                         });
+                     });
+@@ -335,7 +360,7 @@
+                 }
+                 main.postDelayed(
+                         this,
+-                        sessionActive() || !observers.isEmpty() ? 400 : 3000
++                        sessionActive() || JamRadio.active() || !observers.isEmpty() ? 800 : 3000
+                 );
+             } catch (Exception error) {
+                 polling = false;
+@@ -359,7 +384,8 @@
+                     companion = null;
+                     ready = new CompletableFuture<>();
+                     // Android retains this binding and reconnects it automatically.
+-                    notifyState();
++                    if (lanMode) publish(JamBridgeService.error("MCC niedostępny"));
++                    else notifyState();
+                 }
+ 
+                 public void onBindingDied(ComponentName n) {
+@@ -436,6 +462,7 @@
+         ) {
+             stateEpoch.incrementAndGet();
+             joining = "JOIN".equals(operation);
++            if ("LAN_SELECT".equals(operation)) JamCastIndicator.connecting();
+             if (joining) {
+                 try {
+                     publish(
+@@ -483,7 +510,17 @@
+                                         "LAN_SELECT".equals(operation) || "LAN_LOCAL".equals(operation)
+                         ) stateEpoch.incrementAndGet();
+                         if ("JOIN".equals(operation)) joining = false;
+-                        if (response.has("session")) publish(response);
++                        if (response.optBoolean("ok") && !"VIEW".equals(operation)
++                                && !"RADIO_STATUS".equals(operation) && !"LAN_LIST".equals(operation)) mutationEpoch.incrementAndGet();
++                        if (operation.startsWith("RADIO_") && response.optBoolean("ok") && response.has("radio")) {
++                            try {
++                                JSONObject merged = new JSONObject(latest.toString());
++                                merged.put("radio", response.getJSONObject("radio"));
++                                if (response.has("remembered")) merged.put("remembered", response.getJSONObject("remembered"));
++                                if (response.has("connection")) merged.put("connection", response.getString("connection"));
++                                publish(merged);
++                            } catch (Exception ignored) {}
++                        } else if (response.has("session")) publish(response);
+                         else if (
+                                 ("END".equals(operation) &&
+                                         response.optBoolean("ok")) ||
+@@ -522,8 +559,9 @@
+                                 );
+                             }
+                         }
++                        JamCastIndicator.finishSelection(operation, response);
+                         done.accept(response);
+-                        if (response.optBoolean("ok")) pollNow();
++                        pollNow();
+                         notifyState();
+                     });
+                 }
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamCastIndicator.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamCastIndicator.java
+new file mode 100644
+--- /dev/null
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamCastIndicator.java
+@@ -0,0 +1,84 @@
++package app.morphe.extension.music.patches.jam;
++
++import android.app.Activity;
++import android.content.res.ColorStateList;
++import android.graphics.Color;
++import android.graphics.drawable.GradientDrawable;
++import android.os.SystemClock;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.ImageView;
++import java.lang.ref.WeakReference;
++import java.util.ArrayList;
++import java.util.Map;
++import java.util.WeakHashMap;
++
++/** State tint on image icons; a colored indicator on native custom-drawn cast buttons. */
++final class JamCastIndicator {
++    private static final Map<View, GradientDrawable> dots = new WeakHashMap<>();
++    private static final Map<ImageView, ColorStateList> originalTint = new WeakHashMap<>();
++    private static boolean selecting;
++    private static final Runnable pulse = JamCastIndicator::refresh;
++    private JamCastIndicator() {}
++    static void install(Activity a) {
++        View root = a.getWindow().getDecorView();
++        WeakReference<View> weak = new WeakReference<>(root);
++        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
++            View v = weak.get();
++            if (v != null) scan(v);
++        });
++    }
++    private static void scan(View view) {
++        String id = "";
++        try { id = view.getResources().getResourceEntryName(view.getId()); } catch (Exception ignored) {}
++        if ("cast_button".equals(id) || "media_route_button".equals(id) || "mdx_cast_button".equals(id)
++                || view.getClass().getName().endsWith("MdxMediaRouteButton")) {
++            register(view);
++            return;
++        }
++        if (view instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) view;
++            for (int i = 0; i < group.getChildCount(); i++) scan(group.getChildAt(i));
++        }
++    }
++    static void register(View view) {
++        if (view == null || dots.containsKey(view)) return;
++        GradientDrawable dot = new GradientDrawable();
++        dot.setShape(GradientDrawable.OVAL);
++        dots.put(view, dot);
++        if (view instanceof ImageView) originalTint.put((ImageView) view, ((ImageView) view).getImageTintList());
++        refresh();
++    }
++    static void connecting() { selecting = true; refresh(); }
++    static void finishSelection(String op, org.json.JSONObject response) {
++        if ("LAN_SELECT".equals(op)) { selecting = false; refresh(); }
++    }
++    static void refresh() {
++        String state = selecting ? "connecting" : !JamUI.lanSelected() ? "local"
++                : JamUI.latest.optString("connection", "connecting");
++        int color = "connected".equals(state) ? Color.rgb(77, 210, 117)
++                : "disconnected".equals(state) ? Color.rgb(255, 83, 83) : Color.rgb(255, 166, 56);
++        boolean local = "local".equals(state);
++        boolean pulsing = "connecting".equals(state);
++        int alpha = pulsing ? (int)(160 + 95 * Math.sin(SystemClock.uptimeMillis() / 250.0)) : 255;
++        for (Map.Entry<View, GradientDrawable> entry : new ArrayList<>(dots.entrySet())) {
++            View v = entry.getKey();
++            if (v == null) continue;
++            GradientDrawable dot = entry.getValue();
++            if (v instanceof ImageView) {
++                ImageView image = (ImageView) v;
++                image.setImageTintList(local ? originalTint.get(image) : ColorStateList.valueOf(Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))));
++                image.getOverlay().remove(dot);
++            } else if (local) v.getOverlay().remove(dot);
++            else {
++                int size = JamUI.dp(v.getContext(), 8);
++                dot.setColor(color);
++                dot.setAlpha(alpha);
++                dot.setBounds(Math.max(0, v.getWidth() - size - 2), 2, Math.max(size, v.getWidth() - 2), 2 + size);
++                v.getOverlay().add(dot);
++            }
++        }
++        JamUI.main.removeCallbacks(pulse);
++        if (pulsing && !dots.isEmpty()) JamUI.main.postDelayed(pulse, 200);
++    }
++}

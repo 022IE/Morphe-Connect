@@ -15,14 +15,19 @@ import org.json.JSONObject
 
 /** All MediaPlayer state belongs to the main looper. LAN callers send station IDs, never URLs. */
 internal class RadioEngine(private val context: Context) {
-    private data class Station(val id: String, val name: String, val url: String)
-    private val stations = listOf(
-        Station("zet", "Radio ZET", "https://r.dcs.redcdn.pl/sc/o2/Eurozet/live/audio.livx?audio=5"),
-        Station("chillizet", "Chillizet", "https://ch01.cdn.eurozet.pl/chi-net.mp3"),
-        Station("plus", "Radio Plus", "https://pl02.cdn.eurozet.pl/plu-waw.mp3"),
-        Station("antyradio", "Antyradio", "https://an.cdn.eurozet.pl/ant-waw.mp3"),
-        Station("eska", "Radio ESKA", "https://waw.ic.smcdn.pl/2380-1.mp3")
-    )
+    companion object {
+        private data class Station(val id: String, val name: String, val url: String)
+        private val stations = listOf(
+            Station("zet", "Radio ZET", "https://r.dcs.redcdn.pl/sc/o2/Eurozet/live/audio.livx?audio=5"),
+            Station("chillizet", "Chillizet", "https://ch01.cdn.eurozet.pl/chi-net.mp3"),
+            Station("plus", "Radio Plus", "https://pl02.cdn.eurozet.pl/plu-waw.mp3"),
+            Station("antyradio", "Antyradio", "https://an.cdn.eurozet.pl/ant-waw.mp3"),
+            Station("eska", "Radio ESKA", "https://waw.ic.smcdn.pl/2380-1.mp3")
+        )
+        fun stationCatalog(): JSONArray = JSONArray().apply {
+            stations.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -37,6 +42,9 @@ internal class RadioEngine(private val context: Context) {
     private var closed = false
     private var smartGain = 1f
     private var fadeGain = 1f
+    private var streamTitle = ""
+    private val metadata = IcyMetadata(main)
+
 
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == main.looper) return block()
@@ -49,7 +57,7 @@ internal class RadioEngine(private val context: Context) {
     private fun state() = JSONObject()
         .put("active", selected != null).put("station", selected?.id ?: "")
         .put("name", selected?.name ?: "").put("phase", phase)
-        .put("playing", phase == "playing").put("error", error)
+        .put("playing", phase == "playing").put("error", error).put("streamTitle", streamTitle)
 
     fun status(): JSONObject = onMain { state() }
     fun setSmartGain(value: Float, applyNow: Boolean = true) = onMain {
@@ -60,9 +68,7 @@ internal class RadioEngine(private val context: Context) {
         }
         Unit
     }
-    fun catalog(): JSONArray = JSONArray().apply {
-        stations.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
-    }
+    fun catalog(): JSONArray = stationCatalog()
 
     fun validate(id: String) {
         require(stations.any { it.id == id }) { "Nieznana stacja radiowa." }
@@ -101,9 +107,11 @@ internal class RadioEngine(private val context: Context) {
         state()
     }
 
-    fun close() = onMain { closed = true; stop(); Unit }
+    fun close() = onMain { closed = true; stop(); metadata.close(); Unit }
 
     private fun release() {
+        metadata.stop()
+        streamTitle = ""
         val old = media
         media = null
         runCatching { old?.release() }
@@ -165,6 +173,9 @@ internal class RadioEngine(private val context: Context) {
                         }
                         phase = "playing"
                         error = ""
+                        metadata.start(station.url) { title ->
+                            if (ticket == generation && media === p && phase == "playing") streamTitle = title
+                        }
                     }
                 } catch (_: Exception) { failed(ticket, "Nie można uruchomić strumienia.") }
             }

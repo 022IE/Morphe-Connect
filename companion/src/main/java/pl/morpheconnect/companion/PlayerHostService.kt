@@ -44,29 +44,125 @@ internal class PlayerHostService : Service() {
     @Volatile private var closed = false
     @Volatile private var listener: SSLServerSocket? = null
     private var multicast: WifiManager.MulticastLock? = null
+    @Volatile private var initialized = false
+    private var sharingRequested = false
+    private var serving = false
+    private var advertisedNetwork: android.net.Network? = null
+    private var serverCode: PlayerCode? = null
+    private var serverPort = 0
+    private val sourcePrefs by lazy { getSharedPreferences("last_source", MODE_PRIVATE) }
+    private var lastSavedAt = 0L
+    private val shareTick = object : Runnable {
+        override fun run() {
+            if (closed || !sharingRequested) return
+            reconcileSharing()
+            main.postDelayed(this, 5000)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    private fun reconcileSharing() {
+        if (closed || !sharingRequested) return
+        val network = wifiNetwork()
+        if (network != advertisedNetwork) {
+            registration?.let { runCatching { nsd.unregisterService(it) } }
+            registration = null
+            multicast?.let { runCatching { it.release() } }
+            multicast = null
+            advertisedNetwork = network
+        }
+        if (network == null) {
+            hostStatus = Status("Oczekiwanie na Wi-Fi…", active = true)
+            return
+        }
+        try {
+            if (multicast == null) multicast = multicastLock("MorpheConnectHost")
+            if (!serving) {
+                serving = true
+                Thread(::serve, "Morphe LAN listener").start()
+            } else if (serverCode != null && registration == null) {
+                advertise(serverPort, serverCode!!)
+            }
+        } catch (_: Exception) {
+            hostStatus = Status("Nie można udostępnić odtwarzacza. Ponawianie…", active = true)
+        }
+    }
+
+    private fun initialize() {
+        if (initialized) return
+        check(pairingCapability(this) != null) { "Najpierw sparuj MCC z MYM." }
+        player.bind()
+        initialized = true
+        smartWorker.scheduleWithFixedDelay({
+            if (!closed) synchronized(player) {
+                if (!closed) runCatching {
+                    smart.tick()
+                    diagnosticText = smart.diagnostics().toString()
+                    rememberMusic()
+                }.onFailure { Log.w("SmartVolume", "Measurement unavailable: " + it.javaClass.simpleName) }
+            }
+        }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    private fun rememberMusic() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSavedAt < 15000 || radio.status().optBoolean("active")) return
+        lastSavedAt = now
+        val state = runCatching { musicState() }.getOrNull() ?: return
+        if (!state.optBoolean("ok") || !state.optBoolean("hasTrack")) return
+        if (state.optBoolean("playing")) sourcePrefs.edit().putString("source", "music")
+            .putString("video", state.optString("videoId"))
+            .putLong("position", state.optLong("position")).apply()
+    }
+
+    private fun remembered(): JSONObject = JSONObject()
+        .put("source", sourcePrefs.getString("source", "music"))
+        .put("station", sourcePrefs.getString("station", ""))
+        .put("videoId", sourcePrefs.getString("video", ""))
+        .put("position", sourcePrefs.getLong("position", 0L))
+
+    private fun musicState(): JSONObject = player.call(JSONObject().put("op", "LOCAL_MUSIC_STATE"))
+
+    private fun radioCommand(request: JSONObject): JSONObject = when (request.getString("op")) {
+        "RADIO_STATUS" -> radioResponse(radio.status())
+        "RADIO_PLAY" -> {
+            val station = request.getString("station")
+            radio.validate(station)
+            pauseNativeMusic()
+            smart.beforeRadio(station)
+            sourcePrefs.edit().putString("source", "radio").putString("station", station).apply()
+            radioResponse(radio.start(station))
+        }
+        "RADIO_PAUSE" -> radioResponse(radio.pause())
+        "RADIO_STOP" -> {
+            if (radio.status().optBoolean("active")) smart.beforeMusic()
+            radioResponse(radio.stop())
+        }
+        "RADIO_RETURN_MUSIC" -> returnToMusic()
+        else -> playerError("Nieobsługiwana operacja.")
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
+            getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", false).apply()
             stopSelf()
             return START_NOT_STICKY
         }
-        if (hostStatus.active) return START_NOT_STICKY
         startForeground(1, notification())
-        hostStatus = Status("Uruchamianie odtwarzacza…", active = true)
         try {
-            check(pairingCapability(this) != null) { "Najpierw sparuj Companion z Morphe." }
-            check(wifiNetwork() != null) { "Połącz odtwarzacz z Wi-Fi." }
-            multicast = multicastLock("MorpheConnectHost")
-            player.bind()
-            Thread(::serve, "Morphe LAN listener").start()
-            smartWorker.scheduleWithFixedDelay({
-                if (!closed) synchronized(player) {
-                    if (!closed) runCatching { smart.tick() }
-                        .onFailure { Log.w("SmartVolume", "Measurement unavailable: " + it.javaClass.simpleName) }
-                }
-            }, 1, 1, TimeUnit.SECONDS)
+            initialize()
+            if (intent?.action != "LOCAL_RADIO" && !sharingRequested) {
+                sharingRequested = true
+                getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", true).apply()
+                hostStatus = Status("Uruchamianie odtwarzacza…", active = true)
+                main.post(shareTick)
+            }
         } catch (e: Exception) {
             fail(e.message ?: "Nie można uruchomić odtwarzacza.")
         }
@@ -82,7 +178,13 @@ internal class PlayerHostService : Service() {
                 server.enabledProtocols = server.supportedProtocols.filter {
                     it == "TLSv1.2" || it == "TLSv1.3"
                 }.toTypedArray()
-                main.post { if (!closed) advertise(server.localPort, code) }
+                main.post {
+                    if (!closed) {
+                        serverPort = server.localPort
+                        serverCode = code
+                        reconcileSharing()
+                    }
+                }
                 while (!closed) {
                     val socket = server.accept() as SSLSocket
                     connections.add(socket)
@@ -105,7 +207,16 @@ internal class PlayerHostService : Service() {
                 }
             }
         } catch (_: Exception) {
-            main.post { if (!closed) fail("Nie można otworzyć serwera odtwarzacza.") }
+            main.post {
+                if (!closed) {
+                    hostStatus = Status("Błąd serwera Wi-Fi. Ponawianie…", active = true)
+                    registration?.let { runCatching { nsd.unregisterService(it) } }
+                    registration = null
+                    serverCode = null
+                    listener = null
+                    serving = false
+                }
+            }
         }
     }
 
@@ -121,12 +232,17 @@ internal class PlayerHostService : Service() {
         val callback = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 main.post {
-                    if (!closed) hostStatus = Status("Odtwarzacz dostępny przez Wi-Fi.", code.toString(), true)
+                    if (!closed && registration === this) hostStatus = Status("Odtwarzacz dostępny przez Wi-Fi.", code.toString(), true)
                 }
             }
 
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
-                main.post { if (!closed) fail("Rejestracja mDNS nie powiodła się ($errorCode).") }
+                main.post {
+                    if (!closed && registration === this) {
+                        registration = null
+                        hostStatus = Status("Błąd mDNS ($errorCode). Ponawianie…", active = true)
+                    }
+                }
             }
 
             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
@@ -136,7 +252,8 @@ internal class PlayerHostService : Service() {
         try {
             nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, callback)
         } catch (_: RuntimeException) {
-            fail("Rejestracja mDNS nie powiodła się.")
+            registration = null
+            hostStatus = Status("Błąd mDNS. Ponawianie…", active = true)
         }
     }
 
@@ -156,20 +273,7 @@ internal class PlayerHostService : Service() {
             synchronized(player) {
                 when (request.optString("op")) {
                     "VOLUME_ADJUST" -> adjustVolume(request)
-                    "RADIO_STATUS" -> radioResponse(radio.status())
-                    "RADIO_PLAY" -> {
-                        val station = request.getString("station")
-                        radio.validate(station)
-                        pauseNativeMusic()
-                        smart.beforeRadio(station)
-                        radioResponse(radio.start(station))
-                    }
-                    "RADIO_PAUSE" -> radioResponse(radio.pause())
-                    "RADIO_STOP" -> {
-                        smart.beforeMusic()
-                        radioResponse(radio.stop())
-                    }
-                    "RADIO_RETURN_MUSIC" -> returnToMusic()
+                    "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> radioCommand(request)
                     "PLAY_ENDPOINT" -> {
                         val raw = request.getString("endpoint")
                         require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
@@ -180,12 +284,17 @@ internal class PlayerHostService : Service() {
                     }
                     "HELLO", "SNAPSHOT" -> {
                         val radioState = radio.status()
-                        val view = try { player.call(request) } catch (e: Exception) {
-                            if (!radioState.optBoolean("active")) throw e
-                            JSONObject().put("ok", true)
+                        val view = runCatching { player.call(request) }.getOrElse {
+                            JSONObject().put("ok", false).put("error", "Kolejka muzyki nie jest jeszcze dostępna.")
                         }
-                        if (radioState.optBoolean("active")) view.put("ok", true)
-                        view.put("radio", radioState).put("hostVolume", volumeState())
+                        val musicReady = view.optBoolean("ok")
+                        if (!musicReady) {
+                            view.put("musicError", view.optString("error"))
+                            view.remove("error")
+                        }
+                        view.put("ok", true).put("musicReady", musicReady)
+                            .put("radio", radioState).put("hostVolume", volumeState())
+                            .put("smartVolume", smart.diagnostics()).put("remembered", remembered())
                     }
                     in playbackOps -> {
                         val op = request.getString("op")
@@ -218,66 +327,37 @@ internal class PlayerHostService : Service() {
 
     private fun radioResponse(state: JSONObject): JSONObject = JSONObject()
         .put("ok", true).put("radio", state).put("stations", radio.catalog())
-        .put("hostVolume", volumeState())
+        .put("hostVolume", volumeState()).put("smartVolume", smart.diagnostics()).put("remembered", remembered())
 
     /** Stop the radio, then resume the still-current native item without replacing its queue. */
     private fun returnToMusic(): JSONObject {
         val wasRadio = radio.status().optBoolean("active")
         if (wasRadio) smart.beforeMusic()
         radio.stop()
+        sourcePrefs.edit().putString("source", "music").apply()
         if (!wasRadio) return radioResponse(radio.status())
-        repeat(3) {
-            val snapshot = player.call(JSONObject().put("op", "SNAPSHOT"))
-            if (!snapshot.optBoolean("ok")) return snapshot
-            val rows = snapshot.optJSONArray("items")
-            val track = if (rows == null) null else (0 until rows.length())
-                .map(rows::getJSONObject).firstOrNull { it.optBoolean("current") }
-            // No current item: return to music mode without choosing a random track.
-            if (track == null) return radioResponse(radio.status())
-            val result = player.call(JSONObject().put("op", "PLAY")
-                .put("id", UUID.randomUUID().toString()).put("item", track.getString("id"))
-                .put("videoId", track.getString("videoId")).put("playing", true))
-            if (!result.optBoolean("ok")) {
-                if (result.optString("error").contains("Host track changed", ignoreCase = true)) return@repeat
-                return result
-            }
-            repeat(8) {
-                val clock = player.call(JSONObject().put("op", "SNAPSHOT")).optJSONObject("clock")
-                if (clock?.optBoolean("playing") == true) return radioResponse(radio.status())
-                Thread.sleep(80)
-            }
-        }
-        return playerError("Radio wyłączone, ale MYM nie potwierdził wznowienia muzyki.")
+        val state = musicState()
+        if (!state.optBoolean("ok")) return state
+        if (!state.optBoolean("hasTrack")) return radioResponse(radio.status())
+        val result = player.call(JSONObject().put("op", "LOCAL_MUSIC_TRANSPORT")
+            .put("playing", true).put("videoId", state.optString("videoId")))
+        if (!result.optBoolean("ok")) return result
+        return radioResponse(radio.status())
     }
 
-    /** Pause the native player and wait for confirmation before opening the stream. */
+    /** Pause music only if it is actually playing/buffering. An empty queue is valid. */
     private fun pauseNativeMusic() {
-        // The native queue can change between SNAPSHOT and PLAY. Only retry
-        // a rejected stale-track pause against a fresh snapshot; never resume music.
         repeat(3) {
-            val before = player.call(JSONObject().put("op", "SNAPSHOT"))
-            check(before.optBoolean("ok")) { "Otwórz MYM na odtwarzaczu przed uruchomieniem radia." }
-            val clock = before.optJSONObject("clock")
-            if (clock?.has("playing") == true && !clock.optBoolean("playing")) return
-            val rows = before.optJSONArray("items")
-            val track = if (rows == null) null else (0 until rows.length())
-                .map(rows::getJSONObject).firstOrNull { it.optBoolean("current") }
-            if (track == null) {
-                check(clock?.optBoolean("playing") != true) { "Nie udało się potwierdzić zatrzymania muzyki." }
-                return
-            }
-            val result = player.call(JSONObject().put("op", "PLAY").put("id", UUID.randomUUID().toString())
-                .put("item", track.getString("id")).put("videoId", track.getString("videoId"))
-                .put("playing", false))
-            if (!result.optBoolean("ok")) {
-                val reason = result.optString("error", "Nie udało się zatrzymać muzyki.")
-                if (reason.contains("Host track changed", ignoreCase = true)) return@repeat
-                throw IllegalStateException(reason)
-            }
-            repeat(8) {
-                val state = player.call(JSONObject().put("op", "SNAPSHOT")).optJSONObject("clock")
-                if (state?.has("playing") == true && !state.optBoolean("playing")) return
-                Thread.sleep(80)
+            val before = musicState()
+            check(before.optBoolean("ok")) { "Zaktualizuj MYM i sprawdź parowanie MCC." }
+            if (!before.optBoolean("active")) return
+            val result = player.call(JSONObject().put("op", "LOCAL_MUSIC_TRANSPORT")
+                .put("playing", false).put("videoId", before.optString("videoId")))
+            if (!result.optBoolean("ok")) return@repeat
+            repeat(10) {
+                val state = musicState()
+                if (state.optBoolean("ok") && !state.optBoolean("active")) return
+                Thread.sleep(100)
             }
         }
         throw IllegalStateException("MYM nie potwierdził zatrzymania muzyki.")
@@ -356,7 +436,7 @@ internal class PlayerHostService : Service() {
         return Notification.Builder(this, "lan_player")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("Odtwarzacz Morphe Connect")
-            .setContentText("Odtwarzacz dostępny w sieci Wi-Fi")
+            .setContentText("Odtwarzanie lokalne lub Wi-Fi")
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Zatrzymaj", stop).build())
             .setOngoing(true)
@@ -370,8 +450,10 @@ internal class PlayerHostService : Service() {
 
     override fun onDestroy() {
         closed = true
+        if (instance === this) instance = null
+        main.removeCallbacks(shareTick)
         registration?.let { runCatching { nsd.unregisterService(it) } }
-        multicast?.release()
+        multicast?.let { runCatching { it.release() } }
         runCatching { listener?.close() }
         connections.forEach { runCatching { it.close() } }
         workers.shutdownNow()
@@ -386,6 +468,35 @@ internal class PlayerHostService : Service() {
     data class Status(val message: String = "Odtwarzacz Wi-Fi wyłączony.", val code: String? = null, val active: Boolean = false)
 
     companion object {
+        @Volatile private var instance: PlayerHostService? = null
+        @Volatile private var diagnosticText = "—"
+        fun localDiagnostics(): String = diagnosticText
+
+        fun localCommand(context: android.content.Context, request: JSONObject): JSONObject {
+            val op = request.getString("op")
+            var service = instance
+            if (service == null && op != "RADIO_PLAY") {
+                val prefs = context.getSharedPreferences("last_source", MODE_PRIVATE)
+                return JSONObject().put("ok", true)
+                    .put("radio", JSONObject().put("active", false).put("phase", "idle"))
+                    .put("stations", RadioEngine.stationCatalog())
+                    .put("remembered", JSONObject().put("source", prefs.getString("source", "music"))
+                        .put("station", prefs.getString("station", "")))
+            }
+            if (service == null) {
+                context.startForegroundService(Intent(context, PlayerHostService::class.java).setAction("LOCAL_RADIO"))
+                val deadline = android.os.SystemClock.elapsedRealtime() + 4500
+                while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    service = instance
+                    if (service?.initialized == true) break
+                    Thread.sleep(50)
+                }
+            }
+            val host = checkNotNull(service) { "Nie udało się uruchomić lokalnego radia." }
+            check(host.initialized && !host.closed) { "Odtwarzacz lokalny nie jest jeszcze gotowy." }
+            return synchronized(host.player) { host.radioCommand(request) }
+        }
+
         @Volatile var hostStatus = Status()
             private set
     }

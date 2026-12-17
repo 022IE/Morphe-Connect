@@ -35,7 +35,7 @@ class JamService: Service() {
      } catch (_: Exception) {
          playerError("Nie można połączyć się z odtwarzaczem. Sprawdź Wi-Fi i kod parowania.")
      }
-     else -> playerError("Diagnostic mode: operation disabled")
+     else -> playerError("Nieobsługiwana operacja.")
  }
  android.util.Log.i("ConnectCompanion","Response "+op.take(40)+" ok="+result.optBoolean("ok"))
  reply?.writeNoException(); reply?.writeString(result.toString())

@@ -89,7 +89,10 @@ class MainActivity : ComponentActivity() {
         }
         stop = Button(this).apply {
             text = "Zatrzymaj udostępnianie"
-            setOnClickListener { stopService(Intent(this@MainActivity, PlayerHostService::class.java)) }
+            setOnClickListener {
+                getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", false).apply()
+                stopService(Intent(this@MainActivity, PlayerHostService::class.java))
+            }
         }
         reveal = Button(this).apply {
             text = "Pokaż kod parowania Wi-Fi"
@@ -141,17 +144,54 @@ class MainActivity : ComponentActivity() {
             }
         }
         updateSmartButton()
-        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, reveal, qr, code)
+        val autoStart = android.widget.Switch(this).apply {
+            text = "Uruchamiaj udostępnianie po restarcie"
+            val prefs = getSharedPreferences("host_config", MODE_PRIVATE)
+            isChecked = prefs.getBoolean("auto_start", false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("auto_start", checked).apply() }
+        }
+        val diagnostic = Button(this).apply {
+            text = "Diagnostyka"
+            setOnClickListener { showDiagnostics() }
+        }
+        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, reveal, qr, code, diagnostic)
             .forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 
-        if (paired) {
+        if (paired && intent.component?.className == "pl.morpheconnect.companion.BridgeTest") {
             bridge = BridgeClient(this)
             bridge?.probe { line ->
                 android.util.Log.i("ConnectCompanion", line)
                 runOnUiThread { pairingStatus.append("\n$line") }
             }
         }
+    }
+
+    private fun showDiagnostics() {
+        val connection = getSharedPreferences("connection_state", MODE_PRIVATE)
+        val source = getSharedPreferences("last_source", MODE_PRIVATE)
+        val host = PlayerHostService.hostStatus
+        val mym = runCatching { packageManager.getPackageInfo(MORPHE_PACKAGE, 0).versionName }.getOrNull() ?: "brak"
+        val mcc = packageManager.getPackageInfo(packageName, 0).versionName
+        val selected = getSharedPreferences("lan_client", MODE_PRIVATE).contains("selected")
+        val info = TextView(this).apply {
+            setPadding(32, 24, 32, 24)
+            text = buildString {
+                appendLine("MCC: $mcc")
+                appendLine("MYM: $mym")
+                appendLine("Rola: " + if (selected) "sterownik Wi-Fi" else if (host.active) "host" else "lokalnie")
+                appendLine("Połączenie: " + if (selected) connection.getString("state", "connecting") else host.message)
+                val latency = connection.getLong("latency", -1)
+                appendLine("Opóźnienie: " + if (selected && latency >= 0) "$latency ms" else "—")
+                appendLine("Źródło: " + if (selected) connection.getString("source", "—") else source.getString("source", "music"))
+                appendLine("Ostatnia stacja: " + source.getString("station", "—"))
+                appendLine("SmartVolume: " + if (selected) connection.getString("smart", "—") else PlayerHostService.localDiagnostics())
+                appendLine("Ostatni błąd połączenia: " + connection.getString("error", ""))
+            }
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Diagnostyka MCC")
+            .setView(ScrollView(this).apply { addView(info) })
+            .setPositiveButton("Zamknij", null).show()
     }
 
     private fun showStatus() {

@@ -113,6 +113,12 @@ internal class SmartVolume(
         else applyGain(1f, deferRadio)
     }
 
+    fun diagnostics(): JSONObject = JSONObject()
+        .put("enabled", allowed()).put("meter", meter != null)
+        .put("source", source).put("nativeSupported", nativeSupported)
+        .put("gainDb", 20.0 * kotlin.math.log10(gain.toDouble()))
+        .put("referenceDb", reference?.let { it / 100.0 } ?: JSONObject.NULL)
+
     fun beforeRadio(station: String) {
         if (!allowed()) return
         select("radio:" + station, SystemClock.elapsedRealtime(), true)

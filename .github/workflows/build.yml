@@ -80,6 +80,8 @@ jobs:
           git -C upstream apply "$PWD/morphe/wifi-player.patch"
           git -C upstream apply --check "$PWD/morphe/radio-ui.patch"
           git -C upstream apply "$PWD/morphe/radio-ui.patch"
+          git -C upstream apply --check "$PWD/morphe/reliability.patch"
+          git -C upstream apply "$PWD/morphe/reliability.patch"
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
@@ -110,7 +112,9 @@ jobs:
           git apply ../morphe/wifi-player.patch
           git apply --check ../morphe/radio-ui.patch
           git apply ../morphe/radio-ui.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.11 SmartVolume" --no-daemon
+          git apply --check ../morphe/reliability.patch
+          git apply ../morphe/reliability.patch
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.12 Radio Connect" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect
