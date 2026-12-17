@@ -37,6 +37,8 @@
             </intent-filter>
         </receiver>
         <service android:name=".JamService" android:exported="true" />
+        <service android:name=".RemoteMediaService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback|connectedDevice" />
         <service android:name=".PlayerHostService" android:exported="false"
             android:foregroundServiceType="connectedDevice|mediaPlayback" />
     </application>
