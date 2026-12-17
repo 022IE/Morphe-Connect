@@ -273,6 +273,7 @@ internal class PlayerHostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
             recovery.clear()
+            sleep.clear()
             getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", false).apply()
             stopSelf()
             return START_NOT_STICKY
@@ -421,7 +422,8 @@ internal class PlayerHostService : Service() {
                         if(sleep.remaining()==0L)sleep.clear()
                         if (radio.status().optBoolean("active")) { ramp(0f); smart.beforeMusic() }
                         radio.stop()
-                        try { player.call(request) } finally { fadeTo(1f,true) }
+                        if(fadeEnabled())fadeTo(0f,true)
+                        try { val result=player.call(request); if(result.optBoolean("ok"))ramp(1f); result } finally { fadeTo(1f,true) }
                     }
                     "HELLO", "SNAPSHOT" -> snapshot(request)
                     "TRANSFER_STATE", "TRANSFER_PREPARE", "TRANSFER_PAUSE", "TRANSFER_RESUME" -> transferCommand(request)
@@ -506,7 +508,7 @@ internal class PlayerHostService : Service() {
         } else {
             check(TransferPlan.matches(plan,initial)) { "Źródło lub kolejka zmieniły się podczas transferu." }
             when(op) {
-                "TRANSFER_PAUSE" -> if (radioSource) radio.pause() else pauseNativeMusic()
+                "TRANSFER_PAUSE" -> { recovery.clear(); if (radioSource) radio.pause() else pauseNativeMusic() }
                 "TRANSFER_RESUME" -> {
                     if (plan.getBoolean("playing")) {
                         if (radioSource) radio.start(plan.getString("station"))
