@@ -42,6 +42,8 @@ internal class RadioEngine(private val context: Context) {
     private var closed = false
     private var smartGain = 1f
     private var fadeGain = 1f
+    private var policyGain = 1f
+    private val recovery=PlaybackRecovery(context)
     private var streamTitle = ""
     private val metadata = IcyMetadata(main)
 
@@ -63,9 +65,14 @@ internal class RadioEngine(private val context: Context) {
     fun setSmartGain(value: Float, applyNow: Boolean = true) = onMain {
         smartGain = SmartVolumeMath.clamp(value.toDouble())
         if (applyNow && phase == "playing") runCatching {
-            val volume = smartGain * fadeGain
+            val volume = smartGain * fadeGain * policyGain
             media?.setVolume(volume, volume)
         }
+        Unit
+    }
+    fun setPolicyGain(value: Float) = onMain {
+        policyGain=value.coerceIn(0f,1f)
+        if(phase=="playing") runCatching { media?.setVolume(smartGain*fadeGain*policyGain,smartGain*fadeGain*policyGain) }
         Unit
     }
     fun catalog(): JSONArray = stationCatalog()
@@ -74,7 +81,7 @@ internal class RadioEngine(private val context: Context) {
         require(stations.any { it.id == id }) { "Nieznana stacja radiowa." }
     }
 
-    fun start(id: String): JSONObject = onMain {
+    fun start(id: String, recovered: Boolean = false): JSONObject = onMain {
         check(!closed) { "Odtwarzacz radia został zatrzymany." }
         val station = stations.firstOrNull { it.id == id }
             ?: throw IllegalArgumentException("Nieznana stacja radiowa.")
@@ -86,11 +93,13 @@ internal class RadioEngine(private val context: Context) {
         selected = station
         retries = 0
         error = ""
+        if (!recovered) recovery.radioStarted(id)
         connect(generation)
         state()
     }
 
     fun preparePaused(id: String): JSONObject = onMain {
+        recovery.clear()
         check(!closed)
         val station = stations.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Nieznana stacja radiowa.")
         generation++
@@ -103,6 +112,7 @@ internal class RadioEngine(private val context: Context) {
     }
 
     fun pause(): JSONObject = onMain {
+        recovery.clear()
         generation++
         release()
         phase = if (selected == null) "idle" else "paused"
@@ -111,6 +121,7 @@ internal class RadioEngine(private val context: Context) {
     }
 
     fun stop(): JSONObject = onMain {
+        recovery.radioStopped()
         generation++
         release()
         selected = null
@@ -119,7 +130,7 @@ internal class RadioEngine(private val context: Context) {
         state()
     }
 
-    fun close() = onMain { closed = true; stop(); metadata.close(); Unit }
+    fun close() = onMain { closed = true; generation++; release(); selected=null; phase="idle"; metadata.close(); Unit }
 
     private fun release() {
         metadata.stop()
@@ -169,6 +180,7 @@ internal class RadioEngine(private val context: Context) {
                         generation++
                         release()
                         phase = "paused"
+                        recovery.clear()
                         error = "Brak zgody systemu na odtwarzanie dźwięku."
                     } else {
                         fadeGain = 0f
@@ -178,7 +190,7 @@ internal class RadioEngine(private val context: Context) {
                             main.postDelayed({
                                 if (ticket == generation && media === p && phase == "playing") {
                                     fadeGain = step / 10f
-                                    val gain = fadeGain * smartGain
+                                    val gain = fadeGain * smartGain * policyGain
                                     runCatching { p.setVolume(gain, gain) }
                                 }
                             }, 120L * step)
