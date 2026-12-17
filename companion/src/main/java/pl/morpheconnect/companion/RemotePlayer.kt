@@ -65,6 +65,11 @@ internal class RemotePlayer(private val context: Context) {
             idleView()
         }
         "VIEW" -> view()
+        "SLEEP_SET", "SLEEP_CANCEL", "SLEEP_STATUS" -> {
+            val selected=prefs.getString("selected","") ?: ""
+            require(request.optString("player")==selected) { "Odtwarzacz został zmieniony." }
+            if(selected.isEmpty()) localRadio(request) else selectedCall(request,timeoutMs=8000)
+        }
         "VOLUME_SET" -> {
             val selected = prefs.getString("selected","") ?: ""
             require(request.optString("player") == selected) { "Player selection changed." }
