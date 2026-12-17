@@ -313,6 +313,11 @@ internal class PlayerHostService : Service() {
                         player.call(request)
                     }
                     "HELLO", "SNAPSHOT" -> snapshot(request)
+                    "TRANSFER_STATE", "TRANSFER_PREPARE", "TRANSFER_PAUSE", "TRANSFER_RESUME" -> transferCommand(request)
+                    "MODE_SET" -> {
+                        if (radio.status().optBoolean("active")) playerError("Niedostępne podczas radia.")
+                        else player.call(request)
+                    }
                     "VOLUME_SET" -> setVolume(request.getInt("volume"))
                     in playbackOps -> {
                         val op = request.getString("op")
@@ -350,6 +355,62 @@ internal class PlayerHostService : Service() {
                 }
             } }
         }
+    }
+
+    private fun transferCommand(request: JSONObject): JSONObject {
+        val op = request.getString("op")
+        if (op == "TRANSFER_STATE") return snapshot()
+        val plan = request.getJSONObject("plan")
+        val radioSource = plan.getString("source") == "radio"
+        require(radioSource || plan.getString("source") == "music")
+        val initial = snapshot()
+        if (op == "TRANSFER_PREPARE") {
+            if (radioSource) {
+                val station = plan.getString("station")
+                radio.validate(station)
+                pauseNativeMusic()
+                smart.beforeRadio(station)
+                radio.preparePaused(station)
+                sourcePrefs.edit().putString("source","radio").putString("station",station).apply()
+            } else {
+                check(TransferPlan.matches(plan,initial)) { "Kolejki są różne. Transfer nie zmieni kolejki docelowej." }
+                pauseNativeMusic()
+                val position = plan.getLong("position")
+                val clock = checkNotNull(initial.optJSONObject("clock"))
+                val seek = player.call(JSONObject().put("op","SEEK").put("id",UUID.randomUUID().toString())
+                    .put("videoId",plan.getString("videoId")).put("position",position.coerceIn(0,clock.getLong("duration")-1)))
+                check(seek.optBoolean("ok")) { "Nie potwierdzono przewinięcia." }
+            }
+        } else {
+            check(TransferPlan.matches(plan,initial)) { "Źródło lub kolejka zmieniły się podczas transferu." }
+            when(op) {
+                "TRANSFER_PAUSE" -> if (radioSource) radio.pause() else pauseNativeMusic()
+                "TRANSFER_RESUME" -> {
+                    if (plan.getBoolean("playing")) {
+                        if (radioSource) radio.start(plan.getString("station"))
+                        else {
+                            val result = player.call(JSONObject().put("op","LOCAL_MUSIC_TRANSPORT")
+                                .put("playing",true).put("videoId",plan.getString("videoId")))
+                            check(result.optBoolean("ok")) { "Nie potwierdzono wznowienia." }
+                        }
+                    }
+                }
+                else -> return playerError("Nieobsługiwany transfer.")
+            }
+        }
+        repeat(50) {
+            val actual = snapshot()
+            val matches = TransferPlan.matches(plan,actual)
+            val playing = if (radioSource) actual.optJSONObject("radio")?.optBoolean("playing")==true
+                else actual.optJSONObject("clock")?.optBoolean("playing")==true
+            val targetPlaying = op == "TRANSFER_RESUME" && plan.getBoolean("playing")
+            val positionOk = radioSource || op != "TRANSFER_PREPARE" ||
+                kotlin.math.abs((actual.optJSONObject("clock")?.optLong("position") ?: -10000L)-plan.optLong("position")) <= 1500L
+            if (matches && positionOk && (if (targetPlaying) playing else TransferPlan.paused(actual,plan)))
+                return actual.put("transferConfirmed",true)
+            Thread.sleep(100)
+        }
+        return playerError("Nie potwierdzono transferu. Nie ponawiaj automatycznie.")
     }
 
     private fun snapshot(request: JSONObject = JSONObject().put("op", "SNAPSHOT")): JSONObject {
@@ -561,7 +622,7 @@ internal class PlayerHostService : Service() {
         fun localCommand(context: android.content.Context, request: JSONObject): JSONObject {
             val op = request.getString("op")
             var service = instance
-            if (service == null && op != "RADIO_PLAY") {
+            if (service == null && op != "RADIO_PLAY" && !op.startsWith("TRANSFER_")) {
                 val prefs = context.getSharedPreferences("last_source", MODE_PRIVATE)
                 return JSONObject().put("ok", true)
                     .put("radio", JSONObject().put("active", false).put("phase", "idle"))
@@ -580,7 +641,7 @@ internal class PlayerHostService : Service() {
             }
             val host = checkNotNull(service) { "Nie udało się uruchomić lokalnego radia." }
             check(host.initialized && !host.closed) { "Odtwarzacz lokalny nie jest jeszcze gotowy." }
-            return synchronized(host.player) { host.radioCommand(request) }
+            return synchronized(host.player) { if (op.startsWith("TRANSFER_")) host.transferCommand(request) else host.radioCommand(request) }
         }
 
         @Volatile var hostStatus = Status()
