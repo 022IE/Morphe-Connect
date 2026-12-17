@@ -86,6 +86,8 @@ jobs:
           git -C upstream apply "$PWD/morphe/connect-v2.patch"
           git -C upstream apply --check "$PWD/morphe/transport-v3.patch"
           git -C upstream apply "$PWD/morphe/transport-v3.patch"
+          git -C upstream apply --check "$PWD/morphe/sleep-fade.patch"
+          git -C upstream apply "$PWD/morphe/sleep-fade.patch"
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
@@ -93,6 +95,8 @@ jobs:
           java -cp endpoint-test-classes SmartVolumeTest
           javac -d endpoint-test-classes companion/src/main/java/pl/morpheconnect/companion/VolumeSchedule.java morphe/tests/VolumeScheduleTest.java
           java -cp endpoint-test-classes VolumeScheduleTest
+          javac -d endpoint-test-classes companion/src/main/java/pl/morpheconnect/companion/PlaybackTiming.java morphe/tests/PlaybackTimingTest.java
+          java -cp endpoint-test-classes PlaybackTimingTest
   native-bundle:
     needs: native-endpoint-test
     runs-on: ubuntu-latest
@@ -124,7 +128,9 @@ jobs:
           git apply ../morphe/connect-v2.patch
           git apply --check ../morphe/transport-v3.patch
           git apply ../morphe/transport-v3.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.13 Connect V2" --no-daemon
+          git apply --check ../morphe/sleep-fade.patch
+          git apply ../morphe/sleep-fade.patch
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.14 Sleep Fade Recovery" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect
