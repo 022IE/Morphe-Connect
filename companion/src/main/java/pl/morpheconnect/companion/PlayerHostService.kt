@@ -157,6 +157,7 @@ internal class PlayerHostService : Service() {
                     }
                     "RADIO_PAUSE" -> radioResponse(radio.pause())
                     "RADIO_STOP" -> radioResponse(radio.stop())
+                    "RADIO_RETURN_MUSIC" -> returnToMusic()
                     "PLAY_ENDPOINT" -> {
                         val raw = request.getString("endpoint")
                         require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
@@ -201,6 +202,35 @@ internal class PlayerHostService : Service() {
     private fun radioResponse(state: JSONObject): JSONObject = JSONObject()
         .put("ok", true).put("radio", state).put("stations", radio.catalog())
         .put("hostVolume", volumeState())
+
+    /** Stop the radio, then resume the still-current native item without replacing its queue. */
+    private fun returnToMusic(): JSONObject {
+        val wasRadio = radio.status().optBoolean("active")
+        radio.stop()
+        if (!wasRadio) return radioResponse(radio.status())
+        repeat(3) {
+            val snapshot = player.call(JSONObject().put("op", "SNAPSHOT"))
+            if (!snapshot.optBoolean("ok")) return snapshot
+            val rows = snapshot.optJSONArray("items")
+            val track = if (rows == null) null else (0 until rows.length())
+                .map(rows::getJSONObject).firstOrNull { it.optBoolean("current") }
+            // No current item: return to music mode without choosing a random track.
+            if (track == null) return radioResponse(radio.status())
+            val result = player.call(JSONObject().put("op", "PLAY")
+                .put("id", UUID.randomUUID().toString()).put("item", track.getString("id"))
+                .put("videoId", track.getString("videoId")).put("playing", true))
+            if (!result.optBoolean("ok")) {
+                if (result.optString("error").contains("Host track changed", ignoreCase = true)) return@repeat
+                return result
+            }
+            repeat(8) {
+                val clock = player.call(JSONObject().put("op", "SNAPSHOT")).optJSONObject("clock")
+                if (clock?.optBoolean("playing") == true) return radioResponse(radio.status())
+                Thread.sleep(80)
+            }
+        }
+        return playerError("Radio wyłączone, ale MYM nie potwierdził wznowienia muzyki.")
+    }
 
     /** Pause the native player and wait for confirmation before opening the stream. */
     private fun pauseNativeMusic() {
