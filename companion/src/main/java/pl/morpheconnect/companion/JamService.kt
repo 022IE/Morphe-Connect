@@ -26,8 +26,9 @@ class JamService: Service() {
      "HELLO" -> JSONObject().put("ok", true)
      "VIEW", "END", "PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS", "ADD", "PLAY_NEXT", "REMOVE", "MOVE", "PLAY_ENDPOINT",
      "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL", "VOLUME_ADJUST", "VOLUME_SET", "LAN_TRANSFER", "LAN_TRANSFER_LOCAL", "LAN_RESUME_TRANSFER",
-     "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> try {
-         remote.call(request)
+     "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC", "SLEEP_SET", "SLEEP_CANCEL", "SLEEP_STATUS" -> try {
+         val identity=Binder.clearCallingIdentity()
+         try { remote.call(request) } finally { Binder.restoreCallingIdentity(identity) }
      } catch (e: IllegalArgumentException) {
          playerError(e.message ?: "Nieprawidłowe żądanie.")
      } catch (e: IllegalStateException) {
