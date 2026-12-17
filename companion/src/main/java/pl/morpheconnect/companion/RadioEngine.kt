@@ -186,6 +186,7 @@ internal class RadioEngine(private val context: Context) {
                         fadeGain = 0f
                         p.setVolume(0f, 0f)
                         p.start()
+                        recovery.radioStarted(station.id)
                         for (step in 1..10) {
                             main.postDelayed({
                                 if (ticket == generation && media === p && phase == "playing") {
