@@ -21,7 +21,13 @@ internal fun Context.savePlayerCode(code: PlayerCode) {
 }
 
 internal class RemotePlayer(private val context: Context) {
+    companion object {
+        @Volatile private var sharedInstance: RemotePlayer? = null
+        @Synchronized fun shared(context: Context): RemotePlayer =
+            sharedInstance ?: RemotePlayer(context.applicationContext).also { sharedInstance = it }
+    }
     private val prefs = context.playerPreferences
+    private var pendingLocalTransfer: Pair<String, JSONObject>? = null
     private val discovery = PlayerDiscovery(context)
     private var players = emptyMap<String, PlayerDiscovery.Player>()
     private var endpoint: NsdServiceInfo? = null
@@ -47,7 +53,16 @@ internal class RemotePlayer(private val context: Context) {
     fun call(request: JSONObject): JSONObject = when (request.getString("op")) {
         "LAN_LIST" -> list()
         "LAN_SELECT" -> select(request)
+        "LAN_TRANSFER" -> transfer(request,false)
+        "LAN_TRANSFER_LOCAL" -> transfer(request,true)
+        "LAN_RESUME_TRANSFER" -> finishLocalTransfer(request)
+        "SYSTEM_TRANSPORT" -> systemTransport(request)
+        "MODE_SET" -> {
+            check(request.optString("player") == prefs.getString("selected",null)) { "Player selection changed." }
+            selectedCall(request)
+        }
         "LAN_LOCAL", "END" -> {
+            pendingLocalTransfer = null
             check(prefs.edit().remove("selected").commit())
             resetConnection()
             connection("local")
@@ -144,7 +159,100 @@ internal class RemotePlayer(private val context: Context) {
         return JSONObject().put("ok", true).put("players", rows).put("selected", selected)
     }
 
+    private fun transfer(request: JSONObject, localTarget: Boolean): JSONObject {
+        pendingLocalTransfer = null
+        val source = prefs.getString("selected", null)
+        val target = if (localTarget) null else request.getString("player")
+        require(source != target) { "Odtwarzacz jest już aktywny." }
+        val destinationCode = target?.let { id ->
+            PlayerCode.parse(request.optString("code").ifBlank {
+                checkNotNull(prefs.getString("code.$id",null)) { "Najpierw sparuj odtwarzacz." }
+            }).also { require(it.playerId == id) }
+        }
+        val address = target?.let { resolve(it,true) }
+        fun send(toTarget: Boolean, op: String, plan: JSONObject? = null): JSONObject {
+            val cmd = JSONObject().put("op",op)
+            if (plan != null) cmd.put("plan",plan)
+            val result = if (toTarget) {
+                if (target == null) localRadio(cmd) else exchange(checkNotNull(address),checkNotNull(destinationCode),cmd,60000)
+            } else {
+                if (source == null) localRadio(cmd) else selectedCall(cmd,60000)
+            }
+            check(result.optBoolean("ok")) { result.optString("error","Transfer niedostępny.") }
+            if (op != "TRANSFER_STATE") check(result.optBoolean("transferConfirmed")) { "Nie potwierdzono operacji." }
+            return result
+        }
+        val plan = TransferPlan.capture(send(false,"TRANSFER_STATE"))
+        // Prepare the receiver in silence before pausing the source.
+        send(true,"TRANSFER_PREPARE",plan)
+        send(false,"TRANSFER_PAUSE",plan)
+        // Sample the position after the source has actually stopped.
+        if (plan.optString("source") == "music") {
+            val stopped = send(false,"TRANSFER_STATE")
+            check(TransferPlan.matches(plan,stopped) && TransferPlan.paused(stopped,plan))
+            plan.put("position",stopped.getJSONObject("clock").getLong("position"))
+            send(true,"TRANSFER_PREPARE",plan)
+        }
+        if (target == null) {
+            val ticket = UUID.randomUUID().toString()
+            check(prefs.edit().remove("selected").commit())
+            resetConnection()
+            connection("local")
+            pendingLocalTransfer = ticket to plan
+            // MYM first restores local participation; the second operation resumes only then.
+            return idleView().put("transferTicket",ticket)
+        }
+        val applied = send(true,"TRANSFER_RESUME",plan)
+        events.stop()
+        check(prefs.edit().putString("code.$target",checkNotNull(destinationCode).toString())
+            .putString("selected",target).commit())
+        endpoint = address
+        failures = 0
+        retryAt = 0L
+        connection("connected")
+        if (applied.optInt("eventProtocol")==2) events.start(checkNotNull(address),destinationCode)
+        return applied.put("session",participantSession(target)).put("connection","connected")
+    }
+
+    private fun finishLocalTransfer(request: JSONObject): JSONObject {
+        val pending = checkNotNull(pendingLocalTransfer) { "Brak oczekującego transferu." }
+        check(prefs.getString("selected",null)==null && request.optString("ticket")==pending.first)
+        pendingLocalTransfer = null
+        val result = localRadio(JSONObject().put("op","TRANSFER_RESUME").put("plan",pending.second))
+        check(result.optBoolean("ok") && result.optBoolean("transferConfirmed")) { result.optString("error","Nie potwierdzono wznowienia.") }
+        return idleView()
+    }
+
+    private fun systemTransport(request: JSONObject): JSONObject {
+        val id = checkNotNull(prefs.getString("selected",null)) { "Brak odtwarzacza Wi-Fi." }
+        check(id == request.optString("player")) { "Player selection changed." }
+        val state = selectedCall(JSONObject().put("op","SNAPSHOT"),4000)
+        if (!state.optBoolean("ok")) return state
+        val action = request.getString("action")
+        val radio = state.optJSONObject("radio")
+        if (radio != null && radio.optBoolean("active")) {
+            return when(action) {
+                "PLAY" -> selectedCall(JSONObject().put("op","RADIO_PLAY").put("station",radio.getString("station")))
+                "PAUSE" -> selectedCall(JSONObject().put("op","RADIO_PAUSE"))
+                else -> playerError("Niedostępne podczas radia.")
+            }
+        }
+        val rows = state.optJSONArray("items") ?: return playerError("Kolejka niedostępna.")
+        val item = (0 until rows.length()).map(rows::getJSONObject).singleOrNull { it.optBoolean("current") }
+            ?: return playerError("Brak bieżącego utworu.")
+        val cmd = JSONObject().put("id",UUID.randomUUID().toString())
+        when(action) {
+            "PLAY","PAUSE" -> cmd.put("op","PLAY").put("item",item.getString("id"))
+                .put("videoId",item.getString("videoId")).put("playing",action=="PLAY")
+            "SKIP_NEXT","SKIP_PREVIOUS" -> cmd.put("op",action)
+            "SEEK" -> cmd.put("op","SEEK").put("videoId",item.getString("videoId")).put("position",request.getLong("position"))
+            else -> return playerError("Nieobsługiwane sterowanie.")
+        }
+        return selectedCall(cmd)
+    }
+
     private fun select(request: JSONObject): JSONObject {
+        pendingLocalTransfer = null
         val id = request.getString("player")
         val provided = request.optString("code")
         val code = PlayerCode.parse(provided.ifBlank {
