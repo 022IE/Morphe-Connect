@@ -129,7 +129,7 @@ internal class SmartVolume(
         select("music", SystemClock.elapsedRealtime())
     }
 
-    fun tick() {
+    fun tick(suppressMeasurement:Boolean=false) {
         if (closed) return
         val now = SystemClock.elapsedRealtime()
         if (!allowed()) {
@@ -171,7 +171,7 @@ internal class SmartVolume(
             nativeSupported = info?.optBoolean("supported") == true
             info?.optBoolean("playing") == true
         } else state.optBoolean("playing")
-        if (!playing || !audio.isMusicActive || newVolume == 0) {
+        if (suppressMeasurement || !playing || !audio.isMusicActive || newVolume == 0) {
             clearWindow(now)
             return
         }
