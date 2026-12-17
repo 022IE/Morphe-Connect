@@ -88,6 +88,8 @@ jobs:
           git -C upstream apply "$PWD/morphe/transport-v3.patch"
           git -C upstream apply --check "$PWD/morphe/sleep-fade.patch"
           git -C upstream apply "$PWD/morphe/sleep-fade.patch"
+          git -C upstream apply --check "$PWD/morphe/relax-radio.patch"
+          git -C upstream apply "$PWD/morphe/relax-radio.patch"
           mkdir -p endpoint-test-classes
           javac -d endpoint-test-classes morphe/tests/VideoInformation.java morphe/tests/EndpointForwardingTest.java upstream/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/QueueCommand.java
           java -cp endpoint-test-classes EndpointForwardingTest
@@ -130,7 +132,9 @@ jobs:
           git apply ../morphe/transport-v3.patch
           git apply --check ../morphe/sleep-fade.patch
           git apply ../morphe/sleep-fade.patch
-          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.14 Sleep Fade Recovery" --no-daemon
+          git apply --check ../morphe/relax-radio.patch
+          git apply ../morphe/relax-radio.patch
+          ./gradlew :patches:buildAndroid -PpatchesName="Morphe Connect 0.15 Relax Radio" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-native-connect
