@@ -1,6 +1,6 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android { namespace 'pl.morpheconnect.companion'; compileSdk 34
- defaultConfig { applicationId 'pl.morpheconnect.companion'; minSdk 26; targetSdk 34; versionCode 17; versionName '0.15-relax-radio' }
+ defaultConfig { applicationId 'pl.morpheconnect.companion'; minSdk 26; targetSdk 34; versionCode 18; versionName '0.16-graphite-amber' }
 }
 
 android {
