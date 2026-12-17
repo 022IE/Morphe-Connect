@@ -5,7 +5,7 @@ import android.os.*
 import org.json.JSONObject
 import java.security.MessageDigest
 class JamService: Service() {
- private val remote by lazy { RemotePlayer(this) }
+ private val remote by lazy { RemotePlayer.shared(this) }
  private val descriptor="app.morphe.jam.ipc.IJamCompanion"
  private val binder=object: Binder() {
  init { attachInterface(null,descriptor) }
@@ -25,7 +25,7 @@ class JamService: Service() {
  val result = when (op) {
      "HELLO" -> JSONObject().put("ok", true)
      "VIEW", "END", "PLAY", "SEEK", "SKIP_NEXT", "SKIP_PREVIOUS", "ADD", "PLAY_NEXT", "REMOVE", "MOVE", "PLAY_ENDPOINT",
-     "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL", "VOLUME_ADJUST", "VOLUME_SET",
+     "LAN_LIST", "LAN_SELECT", "LAN_LOCAL", "LAN_SNAPSHOT", "LAN_CONTROL", "VOLUME_ADJUST", "VOLUME_SET", "LAN_TRANSFER", "LAN_TRANSFER_LOCAL", "LAN_RESUME_TRANSFER", "MODE_SET",
      "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> try {
          remote.call(request)
      } catch (e: IllegalArgumentException) {
@@ -37,11 +37,15 @@ class JamService: Service() {
      }
      else -> playerError("Nieobsługiwana operacja.")
  }
+ if (op in setOf("VIEW","LAN_SELECT","LAN_LOCAL","END","LAN_TRANSFER","LAN_TRANSFER_LOCAL","LAN_RESUME_TRANSFER")) {
+     val identity = Binder.clearCallingIdentity()
+     try { RemoteMediaService.reconcile(this@JamService,result) } finally { Binder.restoreCallingIdentity(identity) }
+ }
  android.util.Log.i("ConnectCompanion","Response "+op.take(40)+" ok="+result.optBoolean("ok"))
  reply?.writeNoException(); reply?.writeString(result.toString())
  return true
  }
  }
  override fun onBind(intent:Intent):IBinder=binder
- override fun onDestroy() { remote.close(); super.onDestroy() }
+ override fun onDestroy() { if (!RemoteMediaService.running) remote.close(); super.onDestroy() }
 }
