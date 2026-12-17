@@ -1,8 +1,8 @@
 {
-  "name": "Morphe Connect 0.10.2 Radio",
-  "created_at": "2026-12-17T06:18:00",
-  "description": "Fix Radio navigation, retry stale-track handoff, add Return to music tile. Companion 0.10.2-radio required.",
-  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.10.2/patches-2.5.7.mpp",
-  "version": "2.5.7",
+  "name": "Morphe Connect 0.12 Radio Connect",
+  "created_at": "2026-12-17T09:30:00+01:00",
+  "description": "Local and LAN radio, CAST indicator, automatic reconnect, optional boot sharing, source memory, ICY metadata, station artwork, MCC diagnostics, SmartVolume, and inactivity fix. MCC 0.12 required.",
+  "download_url": "https://raw.githubusercontent.com/022IE/Morphe-Connect/distribution/bundles/connect-v0.12/patches-2.6.0.mpp",
+  "version": "2.6.0",
   "public_key": "ryZyFgryNVPjir7Y7XQAqzNWEHVSpEKa4SOHJh5Ywnc="
 }
