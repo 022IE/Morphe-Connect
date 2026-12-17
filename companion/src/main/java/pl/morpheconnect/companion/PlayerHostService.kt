@@ -46,6 +46,13 @@ internal class PlayerHostService : Service() {
     private val listenerCount = java.util.concurrent.atomic.AtomicInteger()
     private val eventWatchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private val volumeLimit by lazy { VolumeLimit(this) }
+    private val sleep by lazy { SleepPolicy(this) }
+    private val recovery by lazy { PlaybackRecovery(this) }
+    private var recoveryChecked=false
+    private var policyGain=1f
+    private var nativeFadeSupported=false
+    private var lastRecoveryAttempt=-60000L
+    private val config by lazy { getSharedPreferences("host_config",MODE_PRIVATE) }
     private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var closed = false
     @Volatile private var listener: SSLServerSocket? = null
@@ -115,12 +122,109 @@ internal class PlayerHostService : Service() {
         smartWorker.scheduleWithFixedDelay({
             if (!closed) synchronized(player) {
                 if (!closed) runCatching {
-                    smart.tick()
-                    diagnosticText = smart.diagnostics().toString()
+                    policyTick()
+                    smart.tick(policyGain < 0.999f)
+                    diagnosticText = smart.diagnostics().put("sleep",sleep.state())
+                        .put("fadeEnabled",fadeEnabled()).put("nativeFadeSupported",nativeFadeSupported)
+                        .put("recoveryEnabled",recovery.enabled()).toString()
                     rememberMusic()
                 }.onFailure { Log.w("SmartVolume", "Measurement unavailable: " + it.javaClass.simpleName) }
             }
         }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    private fun fadeEnabled()=config.getBoolean("smart_fade",true)
+
+    // Independent attenuation layer: does not change system volume or SmartVolume gain.
+    private fun fadeTo(value:Float, refresh:Boolean=false) {
+        val next=value.coerceIn(0f,1f)
+        if (!refresh && kotlin.math.abs(next-policyGain)<0.001f) return
+        policyGain=next
+        radio.setPolicyGain(next)
+        val native=runCatching { player.call(JSONObject().put("op","SMART_VOLUME_NATIVE")
+            .put("fade",next.toDouble())) }.getOrNull()
+        nativeFadeSupported=native?.optBoolean("fadeSupported")==true
+    }
+
+    private fun ramp(to:Float) {
+        if (!fadeEnabled()) return
+        val from=policyGain
+        if (!radio.status().optBoolean("active") && !nativeFadeSupported) {
+            fadeTo(from,true)
+            if (!nativeFadeSupported) return
+        }
+        for (i in 1..8) {
+            if (closed) break
+            fadeTo(from+(to-from)*i/8f)
+            if(i<8)Thread.sleep(100)
+        }
+    }
+
+    private fun sleepCommand(request:JSONObject):JSONObject {
+        when(request.getString("op")) {
+            "SLEEP_SET" -> { sleep.arm(request.getInt("minutes"),request.optBoolean("fade",true)); fadeTo(1f,true) }
+            "SLEEP_CANCEL" -> { sleep.clear(); fadeTo(1f,true) }
+            "SLEEP_STATUS" -> Unit
+            else -> return playerError("Nieznana operacja timera.")
+        }
+        return JSONObject().put("ok",true).put("sleep",sleep.state())
+    }
+
+    private fun policyTick() {
+        val left=sleep.remaining()
+        val r=radio.status()
+        if(left==0L) {
+            // Clear resume intent BEFORE stopping; retain expiration until confirmed.
+            recovery.clear()
+            recoveryChecked=true
+            if(r.optBoolean("active")) {
+                radio.pause()
+                sleep.clear()
+                fadeTo(1f,true)
+            } else {
+                val m=musicState()
+                if(!m.optBoolean("ok") || !m.optBoolean("ready"))return
+                if(m.optBoolean("active")) {
+                    if(sleep.fading())fadeTo(0f,true)
+                    pauseNativeMusic()
+                }
+                val stopped=musicState()
+                if(stopped.optBoolean("ready") && !stopped.optBoolean("active")) {
+                    sleep.clear()
+                    fadeTo(1f,true)
+                }
+            }
+            return
+        }
+        val gain=if(left>=0 && sleep.fading())PlaybackTiming.fade(left,30000L) else 1f
+        fadeTo(gain,gain<1f || !recoveryChecked)
+        if(!recoveryChecked) {
+            // Never resume on a controller. Restoring radio must not replace active music.
+            if(!recovery.local() || !recovery.enabled()) { recoveryChecked=true; recovery.clear() }
+            else {
+                val m=musicState()
+                if(!m.optBoolean("ok") || !m.optBoolean("ready"))return
+                recoveryChecked=true
+                val station=recovery.takeRadio()
+                if(station!=null && !r.optBoolean("active") && !m.optBoolean("active")) {
+                    radio.validate(station)
+                    smart.beforeRadio(station)
+                    radio.start(station,true)
+                    return
+                }
+            }
+        }
+        if(!r.optBoolean("active") && recovery.enabled() && recovery.local()) {
+            val m=musicState()
+            if(m.optBoolean("ok") && m.optBoolean("ready")) {
+                val now=android.os.SystemClock.elapsedRealtime()
+                if(now-lastRecoveryAttempt>=60000L && recovery.takeMusicError(m)) {
+                    lastRecoveryAttempt=now
+                    player.call(JSONObject().put("op","LOCAL_MUSIC_TRANSPORT")
+                        .put("playing",true).put("videoId",m.optString("videoId")))
+                } else recovery.music(m)
+            }
+        }
     }
 
     private fun rememberMusic() {
@@ -147,15 +251,18 @@ internal class PlayerHostService : Service() {
         "RADIO_PLAY" -> {
             val station = request.getString("station")
             radio.validate(station)
-            pauseNativeMusic()
+            if (sleep.remaining()==0L) sleep.clear()
+            recoveryChecked=true
+            if (radio.status().optBoolean("playing") || musicState().optBoolean("playing")) ramp(0f)
+            try { pauseNativeMusic() } finally { fadeTo(1f,true) }
             smart.beforeRadio(station)
             sourcePrefs.edit().putString("source", "radio").putString("station", station).apply()
             radioResponse(radio.start(station))
         }
-        "RADIO_PAUSE" -> radioResponse(radio.pause())
+        "RADIO_PAUSE" -> { recovery.clear(); try { ramp(0f); radioResponse(radio.pause()) } finally { fadeTo(1f,true) } }
         "RADIO_STOP" -> {
-            if (radio.status().optBoolean("active")) smart.beforeMusic()
-            radioResponse(radio.stop())
+            if (radio.status().optBoolean("active")) { ramp(0f); smart.beforeMusic() }
+            try { radioResponse(radio.stop()) } finally { fadeTo(1f,true) }
         }
         "RADIO_RETURN_MUSIC" -> returnToMusic()
         else -> playerError("Nieobsługiwana operacja.")
@@ -165,6 +272,7 @@ internal class PlayerHostService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
+            recovery.clear()
             getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", false).apply()
             stopSelf()
             return START_NOT_STICKY
@@ -172,7 +280,7 @@ internal class PlayerHostService : Service() {
         startForeground(1, notification())
         try {
             initialize()
-            if (intent?.action != "LOCAL_RADIO" && !sharingRequested) {
+            if ((intent?.action != "LOCAL_RADIO" && (intent!=null || config.getBoolean("share_requested",false))) && !sharingRequested) {
                 sharingRequested = true
                 getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", true).apply()
                 hostStatus = Status("Uruchamianie odtwarzacza…", active = true)
@@ -181,7 +289,7 @@ internal class PlayerHostService : Service() {
         } catch (e: Exception) {
             fail(e.message ?: "Nie można uruchomić odtwarzacza.")
         }
-        return START_NOT_STICKY
+        return if (recovery.enabled() || sleep.remaining()>=0) START_STICKY else START_NOT_STICKY
     }
 
     private fun serve() {
@@ -302,15 +410,18 @@ internal class PlayerHostService : Service() {
         val response = try {
             synchronized(player) {
                 when (request.optString("op")) {
+                    "SLEEP_SET", "SLEEP_CANCEL", "SLEEP_STATUS" -> sleepCommand(request)
                     "VOLUME_ADJUST" -> adjustVolume(request)
                     "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> radioCommand(request)
                     "PLAY_ENDPOINT" -> {
                         val raw = request.getString("endpoint")
                         require(raw.length in 1..87384) { "Nieprawidłowy rozmiar polecenia." }
                         require(raw.matches(Regex("[A-Za-z0-9+/]+={0,2}"))) { "Nieprawidłowe polecenie." }
-                        if (radio.status().optBoolean("active")) smart.beforeMusic()
+                        recoveryChecked=true
+                        if(sleep.remaining()==0L)sleep.clear()
+                        if (radio.status().optBoolean("active")) { ramp(0f); smart.beforeMusic() }
                         radio.stop()
-                        player.call(request)
+                        try { player.call(request) } finally { fadeTo(1f,true) }
                     }
                     "HELLO", "SNAPSHOT" -> snapshot(request)
                     "TRANSFER_STATE", "TRANSFER_PREPARE", "TRANSFER_PAUSE", "TRANSFER_RESUME" -> transferCommand(request)
@@ -326,12 +437,27 @@ internal class PlayerHostService : Service() {
                         }
                         if (op == "SEEK" && radio.status().optBoolean("active"))
                             playerError("Radio na żywo nie obsługuje przewijania.")
-                        else player.call(request)
+                        else if(op=="PLAY") {
+                            val playing=!request.has("playing") || request.optBoolean("playing")
+                            recoveryChecked=true
+                            if(playing && sleep.remaining()==0L)sleep.clear()
+                            if(!playing)recovery.clear()
+                            if(fadeEnabled() && playing)fadeTo(0f,true) else if(!playing)ramp(0f)
+                            try {
+                                val result=player.call(request)
+                                if(playing && result.optBoolean("ok"))ramp(1f)
+                                result
+                            } finally { fadeTo(1f,true) }
+                        } else player.call(request)
                     }
                     "PLAY_VIDEO" -> {
-                        if (radio.status().optBoolean("active")) smart.beforeMusic()
+                        recoveryChecked=true
+                        if(sleep.remaining()==0L)sleep.clear()
+                        if (radio.status().optBoolean("active")) { ramp(0f); smart.beforeMusic() }
                         radio.stop()
-                        playVideo(request)
+                        if(fadeEnabled())fadeTo(0f,true)
+                        try { val result=playVideo(request); if(result.optBoolean("ok"))ramp(1f); result }
+                        finally { fadeTo(1f,true) }
                     }
                     else -> playerError("Nieobsługiwana operacja.")
                 }
@@ -420,6 +546,7 @@ internal class PlayerHostService : Service() {
             .put("radio", radioState).put("hostVolume", volumeState())
             .put("smartVolume", smart.diagnostics()).put("remembered", remembered())
             .put("eventProtocol", 2).put("deviceName", deviceName(this))
+            .put("sleep",sleep.state()).put("fadeEnabled",fadeEnabled()).put("recoveryEnabled",recovery.enabled())
             .put("capabilities",JSONObject().put("seek",musicReady && !radioState.optBoolean("active"))
                 .put("queue",musicReady && !radioState.optBoolean("active"))
                 .put("volume",!getSystemService(AudioManager::class.java).isVolumeFixed))
@@ -454,7 +581,7 @@ internal class PlayerHostService : Service() {
     }
 
     private fun radioResponse(state: JSONObject): JSONObject = JSONObject()
-        .put("ok", true).put("radio", state).put("stations", radio.catalog())
+        .put("ok", true).put("radio", state).put("stations", radio.catalog()).put("sleep",sleep.state())
         .put("hostVolume", volumeState()).put("smartVolume", smart.diagnostics()).put("remembered", remembered())
 
     /** Stop the radio, then resume the still-current native item without replacing its queue. */
@@ -618,11 +745,14 @@ internal class PlayerHostService : Service() {
         fun localCommand(context: android.content.Context, request: JSONObject): JSONObject {
             val op = request.getString("op")
             var service = instance
-            if (service == null && op != "RADIO_PLAY" && !op.startsWith("TRANSFER_")) {
+            if (service == null && op != "RADIO_PLAY" && op != "SLEEP_SET" && !op.startsWith("TRANSFER_")) {
+                if(op=="SLEEP_CANCEL")SleepPolicy(context).clear()
+                if(op.startsWith("SLEEP_"))return JSONObject().put("ok",true).put("sleep",SleepPolicy(context).state())
+                if(op=="RADIO_STOP" || op=="RADIO_PAUSE")PlaybackRecovery.disarm(context)
                 val prefs = context.getSharedPreferences("last_source", MODE_PRIVATE)
                 return JSONObject().put("ok", true)
                     .put("radio", JSONObject().put("active", false).put("phase", "idle"))
-                    .put("stations", RadioEngine.stationCatalog())
+                    .put("stations", RadioEngine.stationCatalog()).put("sleep",SleepPolicy(context).state())
                     .put("remembered", JSONObject().put("source", prefs.getString("source", "music"))
                         .put("station", prefs.getString("station", "")))
             }
@@ -637,7 +767,7 @@ internal class PlayerHostService : Service() {
             }
             val host = checkNotNull(service) { "Nie udało się uruchomić lokalnego radia." }
             check(host.initialized && !host.closed) { "Odtwarzacz lokalny nie jest jeszcze gotowy." }
-            return synchronized(host.player) { if (op.startsWith("TRANSFER_")) host.transferCommand(request) else host.radioCommand(request) }
+            return synchronized(host.player) { when { op.startsWith("TRANSFER_") -> host.transferCommand(request); op.startsWith("SLEEP_") -> host.sleepCommand(request); else -> host.radioCommand(request) } }
         }
 
         @Volatile var hostStatus = Status()
