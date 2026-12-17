@@ -69,9 +69,10 @@ internal class RemotePlayer(private val context: Context) {
             idleView()
         }
         "VIEW" -> view()
-        "VOLUME_SET" -> if (prefs.getString("selected", null) == null) localVolume(request.getInt("volume")) else {
-            require(request.optString("player") == prefs.getString("selected", null)) { "Player selection changed." }
-            selectedCall(request, timeoutMs = 4000)
+        "VOLUME_SET" -> {
+            val selected = prefs.getString("selected","") ?: ""
+            require(request.optString("player") == selected) { "Player selection changed." }
+            if (selected.isEmpty()) localVolume(request.getInt("volume")) else selectedCall(request,timeoutMs=4000)
         }
         "LAN_SNAPSHOT" -> selectedCall(JSONObject().put("op", "SNAPSHOT"))
         "RADIO_STATUS", "RADIO_PLAY", "RADIO_PAUSE", "RADIO_STOP", "RADIO_RETURN_MUSIC" -> {
