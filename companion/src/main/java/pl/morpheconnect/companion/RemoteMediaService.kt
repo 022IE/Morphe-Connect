@@ -187,8 +187,8 @@ internal class RemoteMediaService : Service() {
         val builder = Notification.Builder(this,"remote_media")
             .setSmallIcon(R.drawable.ic_mcc_wave).setContentTitle(title).setContentText(subtitle)
             .setColor(0xfff6b04c.toInt()).setColorized(true).setVisibility(Notification.VISIBILITY_PUBLIC)
-        cover?.let { builder.setLargeIcon(it) }
             .setContentIntent(openPlayer()).setOnlyAlertOnce(true).setOngoing(true)
+        cover?.let { builder.setLargeIcon(it) }
         var count=0
         if(previous) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous,"Poprzedni",command("SKIP_PREVIOUS",receiver,31)).build()); count++ }
         if(ready) { builder.addAction(Notification.Action.Builder(if(playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
