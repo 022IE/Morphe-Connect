@@ -260,9 +260,12 @@ internal class RemoteMediaService : Service() {
         @Volatile var running=false
             private set
         private var attemptedAt=-30000L
-        @Synchronized fun reconcile(context: Context, state: JSONObject = JSONObject()) {
+        @Synchronized fun reconcile(context: Context, state: JSONObject? = null) {
             val intent=Intent(context,RemoteMediaService::class.java)
             if(running || SystemClock.elapsedRealtime()-attemptedAt<15000L) return
+            // A direct dashboard launch always posts MCC. Background MYM requests must not
+            // create a persistent local shortcut unless a remote receiver is selected.
+            if (state!=null && context.getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected",null).isNullOrBlank()) return
             attemptedAt=SystemClock.elapsedRealtime()
             runCatching { context.startForegroundService(intent) }
         }
