@@ -52,6 +52,8 @@ class DashboardActivity : ComponentActivity() {
     private lateinit var error: TextView
     private var seeking = false
     private var adjusting = false
+    private var volumePending = false
+    private var queuedVolume: Pair<String,Int>? = null
     private lateinit var rightTime: TextView
     private lateinit var volumeCard: LinearLayout
     private val thumbs = android.util.LruCache<String, android.graphics.Bitmap>(32)
@@ -191,12 +193,14 @@ class DashboardActivity : ComponentActivity() {
         volume=seek()
         volume.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(bar:SeekBar) { adjusting=true }
-            override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean) {}
+            override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean) {
+                if (fromUser) state.optJSONObject("hostVolume")?.let { v -> showVolumeText(v,v.optInt("minimum")+value) }
+            }
             override fun onStopTrackingTouch(bar:SeekBar) {
                 adjusting=false
                 val min=state.optJSONObject("hostVolume")?.optInt("minimum") ?: 0
-                val id=selected()
-                command { remote.call(req("VOLUME_SET").put("player",id).put("volume",min+bar.progress)) }
+                queuedVolume=selected() to (min+bar.progress)
+                drainVolume()
             }
         })
         add(volumeCard,volume,4); add(root,volumeCard,8); volumeCard.visibility=View.GONE
@@ -253,10 +257,32 @@ class DashboardActivity : ComponentActivity() {
             }
         }
     }
+    private fun drainVolume() {
+        if (!running || volumePending) return
+        val change=queuedVolume ?: return
+        queuedVolume=null
+        volumePending=true
+        worker.execute {
+            val result=runCatching { remote.call(req("VOLUME_SET").put("player",change.first).put("volume",change.second)) }
+            val fresh=runCatching { snapshot() }.getOrNull()
+            main.post {
+                volumePending=false
+                if (!running) return@post
+                fresh?.let { render(it) }
+                error.text=result.exceptionOrNull()?.message ?: result.getOrNull()?.let { if(it.optBoolean("ok")) "" else it.optString("error","Nie udało się ustawić głośności") }.orEmpty()
+                drainVolume()
+            }
+        }
+    }
+    private fun showVolumeText(v:JSONObject,value:Int) {
+        val min=v.optInt("minimum"); val max=v.optInt("maximum",15); val limit=v.optInt("limit",max)
+        val pct=if(max>min) ((value-min)*100/(max-min)).coerceIn(0,100) else 0
+        volumeText.text="GŁOŚNOŚĆ  "+pct+"%"+if(limit<max) "  ·  LIMIT "+v.optInt("limitPercent",100)+"%" else ""
+    }
     private val poll=object:Runnable {
         override fun run() {
             if(!running) return
-            if(!busy && !commandPending) {
+            if(!busy && !commandPending && !volumePending && queuedVolume==null) {
                 busy=true
                 worker.execute {
                     val fresh=runCatching { snapshot() }
@@ -321,14 +347,13 @@ class DashboardActivity : ComponentActivity() {
         rightTime.text=if(radio || dur<=0) "" else "-"+fmt((dur-pos.coerceAtLeast(0)).coerceAtLeast(0))
         prev.alpha=if(prev.isEnabled) 1f else .38f; next.alpha=if(next.isEnabled) 1f else .38f
         play.alpha=if(ready) 1f else .58f
-        if(id.isNotEmpty()) RemoteMediaService.reconcile(this,s)
+        if(running) RemoteMediaService.reconcile(this,s)
         val v=s.optJSONObject("hostVolume")
         volume.isEnabled=ok && v!=null
-        if(v!=null && !adjusting) {
+        if(v!=null && !adjusting && !volumePending && queuedVolume==null) {
             val min=v.optInt("minimum"); val max=v.optInt("maximum",15); val limit=v.optInt("limit",max)
             volume.max=(limit-min).coerceAtLeast(0); volume.progress=(v.optInt("volume")-min).coerceIn(0,volume.max)
-            val pct=if(max>min) ((v.optInt("volume")-min)*100/(max-min)).coerceIn(0,100) else 0
-            volumeText.text="GŁOŚNOŚĆ  "+pct+"%"+if(limit<max) "  ·  LIMIT "+v.optInt("limitPercent",100)+"%" else ""
+            showVolumeText(v,v.optInt("volume"))
         } else if(v==null) volumeText.text="GŁOŚNOŚĆ  —"
         val rows=s.optJSONArray("items")
         val upcoming=if(rows==null || !ok || radio) emptyList() else (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.dropWhile { !it.optBoolean("current") }.drop(1)
@@ -405,10 +430,17 @@ class DashboardActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart(); running=true; artKey="-" ; if(::queue.isInitialized) queue.tag=null
         if(pairingCapability(this)!=null) local=LocalPlayer(this).also { runCatching { it.bind() } }
+        RemoteMediaService.reconcile(this)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !getSharedPreferences("mcc_ui",MODE_PRIVATE).getBoolean("asked_notifications",false)) {
+            getSharedPreferences("mcc_ui",MODE_PRIVATE).edit().putBoolean("asked_notifications",true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),270)
+        }
         main.post(poll)
     }
     override fun onStop() {
-        running=false; main.removeCallbacks(poll)
+        running=false; queuedVolume=null; main.removeCallbacks(poll)
         local?.let { runCatching { it.close() } }; local=null
         super.onStop()
     }

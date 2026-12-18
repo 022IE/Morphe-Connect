@@ -1,6 +1,6 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android { namespace 'pl.morpheconnect.companion'; compileSdk 34
- defaultConfig { applicationId 'pl.morpheconnect.companion'; minSdk 26; targetSdk 34; versionCode 19; versionName '0.17-graphite-amber' }
+ defaultConfig { applicationId 'pl.morpheconnect.companion'; minSdk 26; targetSdk 34; versionCode 20; versionName '0.18-graphite-amber' }
 }
 
 android {

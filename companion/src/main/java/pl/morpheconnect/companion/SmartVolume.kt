@@ -33,6 +33,8 @@ internal class SmartVolume(
     private var streamVolume = -1
     private var active = false
     private var nativeSupported = false
+    private var musicTrack = ""
+    private var manualUntil = 0L
 
     private fun allowed() = prefs.getBoolean("enabled", false) &&
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -99,23 +101,39 @@ internal class SmartVolume(
         return true
     }
 
+    /** Manual volume always cancels an outstanding transition, without changing gain. */
+    fun manualVolumeChanged(value: Int, now: Long = SystemClock.elapsedRealtime()) {
+        streamVolume = value
+        reference = null
+        adjustmentDeadline = 0L
+        manualUntil = now + 2500L
+        clearWindow(now)
+    }
+
+    private fun startTransition(now: Long) {
+        clearWindow(now)
+        adjustmentDeadline = if (now >= manualUntil) now + 18000L else 0L
+    }
+
     private fun select(id: String, now: Long, deferRadio: Boolean = false) {
         if (source == id) return
         if (reference == null && samples.size >= 7 && now - lastValid <= 5000L)
             reference = SmartVolumeMath.median(samples.toIntArray())
         source = id
-        clearWindow(now)
-        adjustmentDeadline = now + 60000L
+        musicTrack = ""
+        startTransition(now)
         val learned = prefs.getFloat(key(id), if (id == "music") 1f else 0.5f)
         // No changes when the meter cannot run. A learned gain is safe, but
         // applying it without a working meter would hide unexpected device issues.
-        if (allowed() && ensureMeter(now) && reference != null) applyGain(learned, deferRadio)
-        else applyGain(1f, deferRadio)
+        if (now >= manualUntil && allowed() && ensureMeter(now) && reference != null) applyGain(learned, deferRadio)
+        else if (now >= manualUntil) applyGain(1f, deferRadio)
+        else applyGain(gain, deferRadio)
     }
 
     fun diagnostics(): JSONObject = JSONObject()
         .put("enabled", allowed()).put("meter", meter != null)
         .put("source", source).put("nativeSupported", nativeSupported)
+        .put("transition", adjustmentDeadline > SystemClock.elapsedRealtime())
         .put("gainDb", 20.0 * kotlin.math.log10(gain.toDouble()))
         .put("referenceDb", reference?.let { it / 100.0 } ?: JSONObject.NULL)
 
@@ -140,6 +158,8 @@ internal class SmartVolume(
                 active = false
                 reference = null
                 source = "music"
+                musicTrack = ""
+                adjustmentDeadline = 0L
                 gain = 1f
                 clearWindow(now)
             }
@@ -157,10 +177,7 @@ internal class SmartVolume(
         if (newRoute != route || newVolume != streamVolume) {
             // The physical volume control always wins. Relearn the reference.
             route = newRoute
-            streamVolume = newVolume
-            reference = null
-            clearWindow(now)
-            adjustmentDeadline = 0L
+            manualVolumeChanged(newVolume, now)
         }
         val state = radio.status()
         val id = if (state.optBoolean("active")) "radio:" + state.optString("station") else "music"
@@ -171,6 +188,16 @@ internal class SmartVolume(
             nativeSupported = info?.optBoolean("supported") == true
             info?.optBoolean("playing") == true
         } else state.optBoolean("playing")
+        if (id == "music" && playing && !suppressMeasurement) {
+            // LOCAL_MUSIC_STATE also detects automatic advancement, not just next/previous commands.
+            val track = runCatching { player.call(JSONObject().put("op", "LOCAL_MUSIC_STATE")) }
+                .getOrNull()?.takeIf { it.optBoolean("ok") && it.optBoolean("hasTrack") }
+                ?.optString("videoId").orEmpty()
+            if (track.isNotBlank() && track != musicTrack) {
+                if (musicTrack.isNotBlank()) startTransition(now)
+                musicTrack = track
+            }
+        }
         if (suppressMeasurement || !playing || !audio.isMusicActive || newVolume == 0) {
             clearWindow(now)
             return
@@ -196,10 +223,12 @@ internal class SmartVolume(
             Log.i("SmartVolume", "Reference " + source + ": " + level + " mB")
             return
         }
-        if (now > adjustmentDeadline || now - lastAdjust < 3500L) return
+        if (adjustmentDeadline == 0L || now > adjustmentDeadline || now - lastAdjust < 3500L) return
         if (id == "music" && !nativeSupported) return
         val target = reference ?: return
         val next = SmartVolumeMath.adjust(gain, target, level)
+        // Evaluate once per confirmed source/track transition. Never chase musical dynamics.
+        adjustmentDeadline = 0L
         if (kotlin.math.abs(next - gain) < 0.005f) return
         if (applyGain(next)) {
             prefs.edit().putFloat(key(id), gain).apply()

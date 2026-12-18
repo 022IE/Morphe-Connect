@@ -33,6 +33,8 @@ internal class RemotePlayer(private val context: Context) {
     private var endpoint: NsdServiceInfo? = null
     private val events = EventClient(context)
     private var forceView = false
+    private var confirmedVolume: JSONObject? = null
+    private var confirmedVolumeUntil = 0L
     private var retryAt = 0L
     private var failures = 0
     private val diagnostics = context.getSharedPreferences("connection_state", Context.MODE_PRIVATE)
@@ -45,7 +47,7 @@ internal class RemotePlayer(private val context: Context) {
     private fun localRadio(request: JSONObject): JSONObject =
         PlayerHostService.localCommand(context, request)
 
-    private fun resetConnection() { events.stop(); endpoint = null; failures = 0; retryAt = 0L }
+    private fun resetConnection() { events.stop(); endpoint = null; failures = 0; retryAt = 0L; confirmedVolume = null; confirmedVolumeUntil = 0L }
     fun close() { events.stop() }
 
 
@@ -118,7 +120,15 @@ internal class RemotePlayer(private val context: Context) {
 
     private fun view(): JSONObject {
         val id = prefs.getString("selected", null) ?: return idleView()
-        val cached = if (forceView) null else events.cached()
+        val candidate = if (forceView) null else events.cached()
+        val reported = candidate?.optJSONObject("hostVolume")
+        val confirmed = confirmedVolume
+        val staleVolume = confirmed != null && reported != null &&
+            reported.optInt("volume") != confirmed.optInt("volume") &&
+            (if (reported.has("sampledAt") && confirmed.has("sampledAt"))
+                reported.optLong("sampledAt") < confirmed.optLong("sampledAt")
+             else android.os.SystemClock.elapsedRealtime() < confirmedVolumeUntil)
+        val cached = if (staleVolume) null else candidate
         forceView = false
         val snapshot = if (cached != null) {
             connection("connected",cached.optLong("eventLatencyMs",-1))
@@ -268,6 +278,7 @@ internal class RemotePlayer(private val context: Context) {
         val stopped = localRadio(JSONObject().put("op", "RADIO_STOP"))
         check(stopped.optBoolean("ok")) { "Nie udało się zatrzymać lokalnego radia." }
         events.stop()
+        confirmedVolume = null; confirmedVolumeUntil = 0L
         check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
         failures = 0
         retryAt = 0L
@@ -295,11 +306,16 @@ internal class RemotePlayer(private val context: Context) {
             response.put("connection", "connected")
             updateDiagnostics(response)
             if (response.optBoolean("ok") && command.optString("op") !in setOf("SNAPSHOT","HELLO","RADIO_STATUS")) forceView = true
+            if (response.optBoolean("ok") && command.optString("op") in setOf("VOLUME_SET","VOLUME_ADJUST") && response.has("volume")) {
+                confirmedVolume = JSONObject(response.toString())
+                confirmedVolumeUntil = android.os.SystemClock.elapsedRealtime() + 5000L
+            }
             if (response.optInt("eventProtocol")==2) events.start(address, code)
             response
         } catch (error: Exception) {
             events.stop()
             endpoint = null
+            confirmedVolume = null; confirmedVolumeUntil = 0L
             failures = (failures + 1).coerceAtMost(5)
             retryAt = android.os.SystemClock.elapsedRealtime() + minOf(15000L, 1000L shl failures)
             connection("disconnected", error = error.javaClass.simpleName)

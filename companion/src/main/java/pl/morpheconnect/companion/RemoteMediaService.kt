@@ -29,6 +29,10 @@ internal class RemoteMediaService : Service() {
     private lateinit var session: MediaSession
     private var provider: VolumeProvider? = null
     private var providerKey = ""
+    private var confirmedVolume = 0
+    private var volumeSending = false
+    private data class VolumeChange(val key:String, val receiver:String, val minimum:Int, val value:Int)
+    private var queuedVolume: VolumeChange? = null
     private var selected = ""
     private var signature = ""
     private val artWorker=Executors.newSingleThreadExecutor()
@@ -55,7 +59,7 @@ internal class RemoteMediaService : Service() {
         },main)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("remote_media","Zdalne odtwarzanie Morphe",NotificationManager.IMPORTANCE_LOW))
-        startForeground(23, notification("Odtwarzacz Wi-Fi","Łączenie…",false,false,""))
+        startForeground(23, notification("MCC","Otwórz sterowanie odtwarzaczem",false,false,""))
         worker.scheduleWithFixedDelay({
             if (!worker.isShutdown) runCatching { remote.call(JSONObject().put("op","VIEW")) }
                 .onSuccess { state -> main.post { if (!closed) render(state) } }
@@ -84,10 +88,47 @@ internal class RemoteMediaService : Service() {
         } catch (_: Exception) { commandPending.set(false) }
     }
 
+    private fun enqueueVolume(key:String, receiver:String, min:Int, limit:Int, value:Int) {
+        if (closed || providerKey != key || selected != receiver) return
+        val target = value.coerceIn(0,limit-min)
+        provider?.setCurrentVolume(target)
+        queuedVolume = VolumeChange(key,receiver,min,target+min)
+        drainVolume()
+    }
+
+    private fun drainVolume() {
+        if (closed || volumeSending) return
+        val change = queuedVolume ?: return
+        queuedVolume = null
+        if (providerKey != change.key || selected != change.receiver) return
+        volumeSending = true
+        worker.execute {
+            val response = runCatching { remote.call(JSONObject().put("op","VOLUME_SET")
+                .put("player",change.receiver).put("volume",change.value)) }.getOrNull()
+            main.post {
+                volumeSending = false
+                if (closed) return@post
+                if (providerKey == change.key) {
+                    if (response?.optBoolean("ok") == true) confirmedVolume = response.optInt("volume",change.value)-change.minimum
+                    if (queuedVolume == null) provider?.setCurrentVolume(confirmedVolume.coerceIn(0,provider?.maxVolume ?: 0))
+                }
+                drainVolume()
+            }
+        }
+    }
+
     private fun render(state: JSONObject) {
         val role = state.optJSONObject("session")
         if (role?.optString("role") != "Participant") {
-            if (getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected",null)==null) stopSelf()
+            if (getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected",null)==null) {
+                selected=""; provider=null; providerKey=""; queuedVolume=null
+                session.isActive=false
+                if (signature!="local") {
+                    signature="local"; artKey=""; cover=null; notificationRefresh=null
+                    getSystemService(NotificationManager::class.java).notify(23,
+                        notification("MCC","Otwórz sterowanie odtwarzaczem",false,false,""))
+                }
+            }
             return
         }
         selected = role.optString("id")
@@ -128,24 +169,28 @@ internal class RemoteMediaService : Service() {
             if (limit >= min && max > min) {
                 val current = (volume.optInt("volume")-min).coerceIn(0,limit-min)
                 val receiver = selected
-                val key = receiver+":"+min+":"+limit
+                val key = receiver+":"+min+":"+max+":"+limit
                 if (providerKey != key || provider==null) {
-                    providerKey=key
-                    provider=object: VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,(limit-min).coerceAtLeast(1),current) {
+                    providerKey=key; queuedVolume=null; confirmedVolume=current
+                    provider=object: VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,max-min,current) {
                         override fun onSetVolumeTo(value: Int) {
-                            if (providerKey==key) send(JSONObject().put("op","VOLUME_SET").put("player",receiver)
-                                .put("volume",(value+min).coerceIn(min,limit)))
+                            main.post { enqueueVolume(key,receiver,min,limit,value) }
                         }
                         override fun onAdjustVolume(direction: Int) {
-                            if (providerKey==key && direction in listOf(AudioManager.ADJUST_RAISE,AudioManager.ADJUST_LOWER))
-                                send(JSONObject().put("op","VOLUME_ADJUST").put("player",receiver).put("delta",direction))
+                            if (direction in listOf(AudioManager.ADJUST_RAISE,AudioManager.ADJUST_LOWER))
+                                main.post {
+                                    if (providerKey==key) enqueueVolume(key,receiver,min,limit,currentVolume+direction)
+                                }
                         }
                     }
                     session.setPlaybackToRemote(provider!!)
-                } else provider?.setCurrentVolume(current)
+                } else if (!volumeSending && queuedVolume==null) {
+                    confirmedVolume=current
+                    provider?.setCurrentVolume(current)
+                }
             }
         }
-        session.isActive = connected || provider != null
+        session.isActive = connected && provider != null
         val key=if(connected && !isRadio) row?.optString("videoId").orEmpty() else ""
         if(key!=artKey) {
             artKey=key; cover=null
@@ -194,6 +239,7 @@ internal class RemoteMediaService : Service() {
         if(ready) { builder.addAction(Notification.Action.Builder(if(playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             if(playing) "Pauza" else "Odtwórz",command(if(playing) "PAUSE" else "PLAY",receiver,32)).build()); count++ }
         if(next) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_next,"Następny",command("SKIP_NEXT",receiver,33)).build()); count++ }
+        if (!ready || receiver.isBlank()) return builder.build()
         val style=Notification.MediaStyle().setMediaSession(session.sessionToken)
         if(count>0) style.setShowActionsInCompactView(*(0 until count).toList().toIntArray())
         return builder.setStyle(style).build()
@@ -214,12 +260,9 @@ internal class RemoteMediaService : Service() {
         @Volatile var running=false
             private set
         private var attemptedAt=-30000L
-        @Synchronized fun reconcile(context: Context, state: JSONObject) {
-            val selected = context.getSharedPreferences("lan_client",Context.MODE_PRIVATE).getString("selected",null)
+        @Synchronized fun reconcile(context: Context, state: JSONObject = JSONObject()) {
             val intent=Intent(context,RemoteMediaService::class.java)
-            if(selected==null) { if(running) context.stopService(intent); return }
             if(running || SystemClock.elapsedRealtime()-attemptedAt<15000L) return
-            if(state.optJSONObject("session")?.optString("role")!="Participant") return
             attemptedAt=SystemClock.elapsedRealtime()
             runCatching { context.startForegroundService(intent) }
         }

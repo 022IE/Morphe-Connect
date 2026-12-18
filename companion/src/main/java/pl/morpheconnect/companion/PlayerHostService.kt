@@ -647,6 +647,7 @@ internal class PlayerHostService : Service() {
         val audio = getSystemService(AudioManager::class.java)
         val stream = AudioManager.STREAM_MUSIC
         return JSONObject().put("volume", audio.getStreamVolume(stream))
+            .put("sampledAt", android.os.SystemClock.elapsedRealtime())
             .put("minimum", if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0)
             .put("maximum", audio.getStreamMaxVolume(stream))
             .put("limit", volumeLimit.maximum()).put("limitPercent", volumeLimit.percent())
@@ -665,6 +666,7 @@ internal class PlayerHostService : Service() {
         val stream = AudioManager.STREAM_MUSIC
         val minimum = if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
         audio.setStreamVolume(stream, value.coerceIn(minimum, volumeLimit.maximum()), 0)
+        smart.manualVolumeChanged(audio.getStreamVolume(stream))
         return volumeState().put("ok", true)
     }
 

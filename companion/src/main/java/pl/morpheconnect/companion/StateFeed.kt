@@ -21,6 +21,7 @@ internal class StateFeed {
         stable.optJSONObject("clock")?.apply {
             remove("position"); remove("sampledAt"); remove("sequence"); remove("receivedAt")
         }
+        stable.optJSONObject("hostVolume")?.remove("sampledAt")
         // Keep the newest clock sample even when the queue/state did not change.
         val next = stable.toString()
         val oldClock = sample?.let { JSONObject(it.state).optJSONObject("clock") }
