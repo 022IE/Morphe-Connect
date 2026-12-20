@@ -58,6 +58,7 @@ internal class PlayerHostService : Service() {
     @Volatile private var closed = false
     @Volatile private var listener: SSLServerSocket? = null
     private var multicast: WifiManager.MulticastLock? = null
+    private var highPerfWifi: WifiManager.WifiLock? = null
     @Volatile private var initialized = false
     private var sharingRequested = false
     private var serving = false
@@ -80,6 +81,28 @@ internal class PlayerHostService : Service() {
         instance = this
     }
 
+    // Keep the receiver responsive even when the Wi-Fi chipset would otherwise
+    // enter power save. Hold the lock only while this device is a LAN host.
+    @Suppress("DEPRECATION")
+    private fun acquireHighPerfWifi() {
+        if (highPerfWifi?.isHeld == true) return
+        try {
+            val lock = applicationContext.getSystemService(WifiManager::class.java)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MCC:LANHost")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            highPerfWifi = lock
+            Log.i("ConnectCompanion", "LAN host high-performance Wi-Fi lock acquired")
+        } catch (e: Exception) {
+            Log.w("ConnectCompanion", "Could not acquire LAN host Wi-Fi lock: " + e.javaClass.simpleName)
+        }
+    }
+
+    private fun releaseHighPerfWifi() {
+        highPerfWifi?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        highPerfWifi = null
+    }
+
     private fun reconcileSharing() {
         if (closed || !sharingRequested) return
         val network = wifiNetwork()
@@ -93,9 +116,11 @@ internal class PlayerHostService : Service() {
             advertisedNetwork = network
         }
         if (network == null) {
+            releaseHighPerfWifi()
             hostStatus = Status("Oczekiwanie na Wi-Fi…", active = true)
             return
         }
+        acquireHighPerfWifi()
         try {
             if (multicast == null) multicast = multicastLock("MorpheConnectHost")
             if (!serving) {
@@ -738,6 +763,7 @@ internal class PlayerHostService : Service() {
         if (instance === this) instance = null
         main.removeCallbacks(shareTick)
         main.removeCallbacks(limitTick)
+        releaseHighPerfWifi()
         feed.close()
         feedWorker.shutdownNow()
         eventWatchdog.shutdownNow()
