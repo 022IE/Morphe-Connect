@@ -411,8 +411,17 @@ class DashboardActivity : ComponentActivity() {
                 }
                 val active=selected()
                 val display=labels.mapIndexed { i,name -> if(ids[i]==active) "●  "+name else "○  "+name }
-                android.app.AlertDialog.Builder(this).setTitle("Urządzenia • wybór w MYM")
-                    .setItems(display.toTypedArray()) { _, i -> if(ids[i]!=active) openMusic() }
+                android.app.AlertDialog.Builder(this).setTitle("Urządzenia")
+                    .setItems(display.toTypedArray()) { _, i ->
+                          val target = ids[i]
+                          if(target != active) command {
+                              check(selected() == active) { "Odtwarzacz został zmieniony." }
+                              val request = if(target.isEmpty()) req("LAN_LOCAL") else req("LAN_SELECT").put("player",target)
+                              val result = remote.call(request)
+                              if(result.optBoolean("ok")) RemoteMediaService.reconcile(this, result)
+                              result
+                          }
+                      }
                     .setNeutralButton("Parowanie") { _,_ -> startActivity(Intent(this,MainActivity::class.java)) }
                     .setNegativeButton("Zamknij",null).show()
             }

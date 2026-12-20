@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         val text = result.contents ?: return@registerForActivityResult
         scanStatus.text = try {
             savePlayerCode(PlayerCode.parse(text))
-            "Kod zapisany. W Morphe otwórz Sterowanie Jam → Odtwarzacz Wi-Fi i wybierz odtwarzacz."
+            "Kod zapisany. Wybierz odtwarzacz w menu Urządzenia pilota MCC."
         } catch (_: IllegalArgumentException) {
             "To nie jest kod Morphe Connect. Zeskanuj QR wyświetlony przez odtwarzacz."
         } catch (_: IllegalStateException) {
