@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var start: Button
     private lateinit var stop: Button
     private lateinit var reveal: Button
+    private lateinit var amplifierStatus: TextView
     private var codeVisible = false
     private lateinit var smartButton: Button
     private val smartPermission = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
@@ -45,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private val refresh = object : Runnable {
         override fun run() {
             showStatus()
+            amplifierStatus.text = AmplifierPower.status
             handler.postDelayed(this, 750)
         }
     }
@@ -194,7 +196,12 @@ class MainActivity : ComponentActivity() {
                 if(!checked)PlaybackRecovery.disarm(this@MainActivity)
             }
         }
-        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, fade, recovery, name, schedule, reveal, qr, code, diagnostic)
+        val amplifier = Button(this).apply {
+            text = "Zasilanie wzmacniacza (Tuya)"
+            setOnClickListener { showAmplifierSettings(this@MainActivity) }
+        }
+        amplifierStatus = TextView(this).apply { text = AmplifierPower.status }
+        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, fade, recovery, name, schedule, amplifier, amplifierStatus, reveal, qr, code, diagnostic)
             .forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 
@@ -272,6 +279,7 @@ class MainActivity : ComponentActivity() {
                 appendLine("Źródło: " + if (selected) connection.getString("source", "—") else source.getString("source", "music"))
                 appendLine("Ostatnia stacja: " + source.getString("station", "—"))
                 appendLine("SmartVolume: " + if (selected) connection.getString("smart", "—") else PlayerHostService.localDiagnostics())
+                appendLine(AmplifierPower.status)
                 appendLine("Ostatni błąd połączenia: " + connection.getString("error", ""))
             }
         }
