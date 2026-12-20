@@ -61,6 +61,7 @@ internal class PlayerHostService : Service() {
     private var highPerfWifi: WifiManager.WifiLock? = null
     @Volatile private var initialized = false
     private var sharingRequested = false
+    private var amplifierPower: AmplifierPower? = null
     private var serving = false
     private var advertisedNetwork: android.net.Network? = null
     private var serverCode: PlayerCode? = null
@@ -319,6 +320,16 @@ internal class PlayerHostService : Service() {
                 getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", true).apply()
                 hostStatus = Status("Uruchamianie odtwarzacza…", active = true)
                 main.post(shareTick)
+                // Optional, host-only automation. Failures must never interrupt the LAN player.
+                runCatching {
+                    val automation = AmplifierPower(applicationContext)
+                    amplifierPower = automation
+                    automation.start()
+                }.onFailure {
+                    runCatching { amplifierPower?.close() }
+                    amplifierPower = null
+                    Log.w("ConnectCompanion", "Could not start Tuya amplifier automation")
+                }
             }
         } catch (e: Exception) {
             fail(e.message ?: "Nie można uruchomić odtwarzacza.")
@@ -762,6 +773,8 @@ internal class PlayerHostService : Service() {
         closed = true
         if (instance === this) instance = null
         main.removeCallbacks(shareTick)
+        runCatching { amplifierPower?.close() }
+        amplifierPower = null
         main.removeCallbacks(limitTick)
         releaseHighPerfWifi()
         feed.close()
