@@ -760,6 +760,18 @@ internal class PlayerHostService : Service() {
         @Volatile private var instance: PlayerHostService? = null
         @Volatile private var diagnosticText = "—"
         fun localDiagnostics(): String = diagnosticText
+        // A controller does not need a local receiver after selecting a remote player.
+        // Never stop an actual shared receiver, active local radio or local sleep timer.
+        fun releaseIdleControllerReceiver() {
+            val host = instance ?: return
+            host.main.post {
+                if (instance !== host || host.closed || !host.initialized) return@post
+                if (host.sharingRequested || host.config.getBoolean("share_requested", false)) return@post
+                if (host.getSharedPreferences("lan_client", MODE_PRIVATE).getString("selected", null).isNullOrBlank()) return@post
+                if (host.sleep.remaining() >= 0L || host.radio.status().optBoolean("active")) return@post
+                host.stopSelf()
+            }
+        }
 
         fun localCommand(context: android.content.Context, request: JSONObject): JSONObject {
             val op = request.getString("op")

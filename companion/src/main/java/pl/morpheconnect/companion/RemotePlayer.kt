@@ -218,6 +218,7 @@ internal class RemotePlayer(private val context: Context) {
         events.stop()
         check(prefs.edit().putString("code.$target",checkNotNull(destinationCode).toString())
             .putString("selected",target).commit())
+        PlayerHostService.releaseIdleControllerReceiver()
         endpoint = address
         failures = 0
         retryAt = 0L
@@ -280,6 +281,7 @@ internal class RemotePlayer(private val context: Context) {
         events.stop()
         confirmedVolume = null; confirmedVolumeUntil = 0L
         check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
+        PlayerHostService.releaseIdleControllerReceiver()
         failures = 0
         retryAt = 0L
         connection("connected")
