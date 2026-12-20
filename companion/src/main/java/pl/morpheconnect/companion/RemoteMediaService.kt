@@ -230,19 +230,17 @@ internal class RemoteMediaService : Service() {
     private fun notification(title:String,subtitle:String,playing:Boolean,ready:Boolean,receiver:String,
                              previous:Boolean=false,next:Boolean=false): Notification {
         val builder = Notification.Builder(this,"remote_media")
-            .setSmallIcon(R.drawable.ic_mcc_wave).setContentTitle(title).setContentText(subtitle)
-            .setColor(0xfff6b04c.toInt()).setColorized(true).setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setSmallIcon(R.drawable.ic_mcc_wave).setContentTitle(if(receiver.isBlank()) title else "MCC • $title").setContentText(subtitle)
+            .setColor(0xfff6b04c.toInt()).setVisibility(Notification.VISIBILITY_PUBLIC).setCategory(Notification.CATEGORY_SERVICE).setShowWhen(false)
             .setContentIntent(openPlayer()).setOnlyAlertOnce(true).setOngoing(true)
         cover?.let { builder.setLargeIcon(it) }
-        var count=0
-        if(previous) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous,"Poprzedni",command("SKIP_PREVIOUS",receiver,31)).build()); count++ }
+        if(previous) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous,"Poprzedni",command("SKIP_PREVIOUS",receiver,31)).build()) }
         if(ready) { builder.addAction(Notification.Action.Builder(if(playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-            if(playing) "Pauza" else "Odtwórz",command(if(playing) "PAUSE" else "PLAY",receiver,32)).build()); count++ }
-        if(next) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_next,"Następny",command("SKIP_NEXT",receiver,33)).build()); count++ }
-        if (!ready || receiver.isBlank()) return builder.build()
-        val style=Notification.MediaStyle().setMediaSession(session.sessionToken)
-        if(count>0) style.setShowActionsInCompactView(*(0 until count).toList().toIntArray())
-        return builder.setStyle(style).build()
+            if(playing) "Pauza" else "Odtwórz",command(if(playing) "PAUSE" else "PLAY",receiver,32)).build()) }
+        if(next) { builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_next,"Następny",command("SKIP_NEXT",receiver,33)).build()) }
+        // A regular ongoing notification stays in the MIUI notification shade.
+        // The separate MediaSession remains active for hardware volume and transport.
+        return builder.build()
     }
 
     override fun onDestroy() {
