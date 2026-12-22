@@ -182,12 +182,6 @@ class DashboardActivity : ComponentActivity() {
         controls.addView(play,LinearLayout.LayoutParams(dp(68),dp(68)).apply{marginStart=dp(21);marginEnd=dp(21)})
         controls.addView(next); add(now,controls,10)
         add(root,now,10)
-        val shortcuts=row()
-        weighted(shortcuts,tile("transfer","Transfer"){openMusic()})
-        weighted(shortcuts,tile("queue","Kolejka"){openMusic()})
-        weighted(shortcuts,tile("volume","Głośność"){volumeCard.visibility=if(volumeCard.visibility==View.VISIBLE) View.GONE else View.VISIBLE})
-        weighted(shortcuts,tile("device","Urządzenia"){devices()})
-        add(root,shortcuts,10)
         volumeCard=card()
         volumeText=label("GŁOŚNOŚĆ  --",13f,amber,true); add(volumeCard,volumeText)
         volume=seek()
@@ -203,13 +197,12 @@ class DashboardActivity : ComponentActivity() {
                 drainVolume()
             }
         })
-        add(volumeCard,volume,4); add(root,volumeCard,8); volumeCard.visibility=View.GONE
+        add(volumeCard,volume,4); add(root,volumeCard,8); volumeCard.visibility=View.VISIBLE
         val qCard=card()
         val qHeader=row()
         qHeader.addView(glyph("queue",ink),LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginEnd=dp(8)})
         queueHeading=label("Następne utwory",14f,ink,true)
         qHeader.addView(queueHeading,LinearLayout.LayoutParams(0,-2,1f))
-        qHeader.addView(iconButton("chevron","Kolejka w MYM",40){openMusic()})
         add(qCard,qHeader); queue=column(); add(qCard,queue,4); add(root,qCard,10)
         val radioCard=row().apply {
             background=surface(0xff49382c.toInt(),0xff211d1e.toInt(),14,0xff574337.toInt())
@@ -357,11 +350,11 @@ class DashboardActivity : ComponentActivity() {
         } else if(v==null) volumeText.text="GŁOŚNOŚĆ  —"
         val rows=s.optJSONArray("items")
         val upcoming=if(rows==null || !ok || radio) emptyList() else (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.dropWhile { !it.optBoolean("current") }.drop(1)
-        val sig=upcoming.take(3).joinToString("|") { it.optString("id")+it.optString("title")+it.optString("artist") }
+        val sig=upcoming.joinToString("|") { it.optString("id")+it.optString("title")+it.optString("artist") }
         if(queue.tag!=sig) {
             queue.tag=sig; queue.removeAllViews()
             if(upcoming.isEmpty()) add(queue,label("Brak dostępnej kolejki",12f,muted),3)
-            upcoming.take(3).forEach { entry ->
+            upcoming.forEach { entry ->
                 val r=row()
                 val img=glyph("wave").apply{background=surface(radius=6);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP}
                 r.addView(img,LinearLayout.LayoutParams(dp(39),dp(39)).apply{marginEnd=dp(10)})
@@ -429,8 +422,8 @@ class DashboardActivity : ComponentActivity() {
     }
     private fun radio() {
         val stations=RadioEngine.stationCatalog()
-        val choices=(0 until stations.length()).mapNotNull { stations.optJSONObject(it) }.filter { it.optString("category")=="RELAX" }
-        android.app.AlertDialog.Builder(this).setTitle("Radio RELAX")
+        val choices=(0 until stations.length()).mapNotNull { stations.optJSONObject(it) }
+        android.app.AlertDialog.Builder(this).setTitle("Radio")
             .setItems(choices.map { it.optString("name") }.toTypedArray()) { _, i ->
                 val id=selected()
                 command { check(id==selected()); remote.call(req("RADIO_PLAY").put("station",choices[i].getString("id"))) }
