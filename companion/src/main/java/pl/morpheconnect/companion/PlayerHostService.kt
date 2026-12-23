@@ -61,6 +61,7 @@ internal class PlayerHostService : Service() {
     private var highPerfWifi: WifiManager.WifiLock? = null
     @Volatile private var initialized = false
     private var sharingRequested = false
+    private var amplifierPower: AmplifierPower? = null
     private var serving = false
     private var advertisedNetwork: android.net.Network? = null
     private var serverCode: PlayerCode? = null
@@ -78,7 +79,7 @@ internal class PlayerHostService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
+        if (DeviceRole.isHost) instance = this
     }
 
     // Keep the receiver responsive even when the Wi-Fi chipset would otherwise
@@ -301,6 +302,10 @@ internal class PlayerHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!DeviceRole.isHost) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == "STOP") {
             recovery.clear()
             sleep.clear()
@@ -319,6 +324,16 @@ internal class PlayerHostService : Service() {
                 getSharedPreferences("host_config", MODE_PRIVATE).edit().putBoolean("share_requested", true).apply()
                 hostStatus = Status("Uruchamianie odtwarzacza…", active = true)
                 main.post(shareTick)
+                // Optional, host-only automation. Failures must never interrupt the LAN player.
+                runCatching {
+                    val automation = AmplifierPower(applicationContext)
+                    amplifierPower = automation
+                    automation.start()
+                }.onFailure {
+                    runCatching { amplifierPower?.close() }
+                    amplifierPower = null
+                    Log.w("ConnectCompanion", "Could not start Tuya amplifier automation")
+                }
             }
         } catch (e: Exception) {
             fail(e.message ?: "Nie można uruchomić odtwarzacza.")
@@ -762,6 +777,8 @@ internal class PlayerHostService : Service() {
         closed = true
         if (instance === this) instance = null
         main.removeCallbacks(shareTick)
+        runCatching { amplifierPower?.close() }
+        amplifierPower = null
         main.removeCallbacks(limitTick)
         releaseHighPerfWifi()
         feed.close()
@@ -773,9 +790,11 @@ internal class PlayerHostService : Service() {
         connections.forEach { runCatching { it.close() } }
         workers.shutdownNow()
         smartWorker.shutdownNow()
-        smart.releaseOnShutdown()
-        radio.close()
-        player.close()
+        if (DeviceRole.isHost) {
+            smart.releaseOnShutdown()
+            radio.close()
+            player.close()
+        }
         if (hostStatus.active) hostStatus = Status()
         super.onDestroy()
     }
@@ -800,6 +819,7 @@ internal class PlayerHostService : Service() {
         }
 
         fun localCommand(context: android.content.Context, request: JSONObject): JSONObject {
+            if (!DeviceRole.isHost) return playerError("Pilot Wi-Fi nie może uruchomić lokalnego odtwarzacza.")
             val op = request.getString("op")
             var service = instance
             if (service == null && op != "RADIO_PLAY" && op != "SLEEP_SET" && !op.startsWith("TRANSFER_")) {

@@ -21,6 +21,7 @@ internal class LocalPlayer(private val context: Context) : ServiceConnection {
     private var bound = false
 
     fun bind() {
+        check(DeviceRole.isHost) { "Lokalny odtwarzacz jest dostępny tylko na Note 4." }
         val component = ComponentName(
             MORPHE_PACKAGE, "app.morphe.extension.music.patches.jam.JamBridgeService"
         )
@@ -48,6 +49,7 @@ internal class LocalPlayer(private val context: Context) : ServiceConnection {
     }
 
     fun call(request: JSONObject): JSONObject {
+        check(DeviceRole.isHost) { "Pilot nie steruje lokalnym odtwarzaniem." }
         firstBinding.await(3, TimeUnit.SECONDS)
         val service = checkNotNull(binder) { "Otwórz Morphe na odtwarzaczu i włącz Jam." }
         val cap = checkNotNull(pairingCapability(context)) { "Sparuj Companion z Morphe." }

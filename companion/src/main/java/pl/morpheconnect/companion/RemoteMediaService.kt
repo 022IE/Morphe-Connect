@@ -46,6 +46,7 @@ internal class RemoteMediaService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (DeviceRole.isHost) { stopSelf(); return }
         running = true
         session = MediaSession(this,"Morphe Connect Remote")
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
@@ -67,6 +68,7 @@ internal class RemoteMediaService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (DeviceRole.isHost) { stopSelf(startId); return START_NOT_STICKY }
         val action = intent?.action ?: ""
         if (action in setOf("PLAY","PAUSE","SKIP_NEXT","SKIP_PREVIOUS"))
             transport(action, receiver=intent?.getStringExtra("player") ?: "")
@@ -249,8 +251,10 @@ internal class RemoteMediaService : Service() {
         worker.shutdownNow()
         artWorker.shutdownNow()
         notificationRefresh=null
-        session.isActive=false
-        session.release()
+        if (::session.isInitialized) {
+            session.isActive=false
+            session.release()
+        }
         super.onDestroy()
     }
 
@@ -260,6 +264,7 @@ internal class RemoteMediaService : Service() {
         private var attemptedAt=-30000L
         @Synchronized fun reconcile(context: Context, state: JSONObject? = null) {
             val intent=Intent(context,RemoteMediaService::class.java)
+            if (DeviceRole.isHost) { context.stopService(intent); return }
             if(running || SystemClock.elapsedRealtime()-attemptedAt<15000L) return
             // A direct dashboard launch always posts MCC. Background MYM requests must not
             // create a persistent local shortcut unless a remote receiver is selected.

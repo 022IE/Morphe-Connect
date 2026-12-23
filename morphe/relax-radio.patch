@@ -224,3 +224,87 @@ diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/j
              row.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1));
          dialog.show();
      }
+diff --git a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+--- a/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
++++ b/extensions/music/src/main/java/app/morphe/extension/music/patches/jam/JamPlayback.java
+@@ -35,7 +35,14 @@
+         void patch_jamRefreshNow();
+     }
+ 
+-    private static WeakReference<Router> router = new WeakReference<>(null);
++    private static volatile WeakReference<Router> router = new WeakReference<>(null);
++    // The account-scoped implementation is available before the first local dispatch.
++    private static volatile WeakReference<Router> initializedRouter = new WeakReference<>(null);
++
++    public static void captureInitializedRouter(Router value) {
++        initializedRouter = new WeakReference<>(value);
++        android.util.Log.d("MorpheConnectRouter", "Account router initialized");
++    }
+     private static final Set<NowUi> views = Collections.newSetFromMap(
+             new WeakHashMap<>()
+     );
+@@ -296,6 +303,8 @@
+     private static Router hostRouter() {
+         Router value = router.get();
+         if (value != null) return value;
++        value = initializedRouter.get();
++        if (value != null) return value;
+         for (NowUi view : new ArrayList<>(views))
+             if (view instanceof Router) {
+                 value = (Router) view;
+@@ -311,16 +320,31 @@
+         java.util.concurrent.FutureTask<Void> task = new java.util.concurrent.FutureTask<>(() -> {
+             if (JamUI.participant()) throw new IllegalStateException("Host is a remote controller");
+             Router r = hostRouter();
+-            if (r == null) throw new IllegalStateException("Open Morphe on the host first");
++            if (r == null) throw new IllegalStateException("Host playback is still initializing");
+             r.patch_jamWatch(command);
+             return null;
+         });
+-        JamUI.main.post(task);
++        long deadline = android.os.SystemClock.elapsedRealtime() + 3500;
++        Runnable attempt = new Runnable() {
++            @Override public void run() {
++                if (task.isDone()) return;
++                if (JamUI.participant() || hostRouter() != null ||
++                        android.os.SystemClock.elapsedRealtime() >= deadline) {
++                    task.run();
++                } else {
++                    JamUI.main.postDelayed(this, 100);
++                }
++            }
++        };
++        JamUI.main.post(attempt);
+         try {
+             task.get(5, java.util.concurrent.TimeUnit.SECONDS);
+-        } catch (java.util.concurrent.TimeoutException timeout) {
++        } catch (java.util.concurrent.TimeoutException | InterruptedException error) {
+             task.cancel(false);
+-            throw timeout;
++            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
++            throw error;
++        } finally {
++            JamUI.main.removeCallbacks(attempt);
+         }
+     }
+ 
+diff --git a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamUIInstaller.kt b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamUIInstaller.kt
+--- a/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamUIInstaller.kt
++++ b/patches/src/main/kotlin/app/morphe/patches/music/interaction/jam/JamUIInstaller.kt
+@@ -289,6 +289,16 @@
+          ${invokeKind(router.dispatch)} {p0, v0, v1}, $dispatch
+          return-void
+      """
++        )
++    }
++    // Capture the account-scoped peer, not the fragment which may be recreated.
++    val peer = mutableClassDefBy(playback.routers.last().type)
++    val constructors = peer.methods.filter { it.name == "<init>" }.toList()
++    require(constructors.isNotEmpty()) { "Jam account router has no constructor" }
++    constructors.forEach { constructor ->
++        installQueueConstructorCapture(
++            constructor,
++            "$PLAYBACK->captureInitializedRouter($ROUTER_ACCESS)V",
+         )
+     }
+ }

@@ -41,6 +41,13 @@ jobs:
             keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Morphe Connect Debug,O=Development,C=PL'
           fi
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey
+      - name: Verify fixed device-role policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          javac -d "$out" companion/src/main/java/pl/morpheconnect/companion/DeviceRolePolicy.java morphe/tests/DeviceRolePolicyTest.java
+          java -cp "$out" DeviceRolePolicyTest
       - run: gradle --no-daemon :companion:assembleDebug
       - name: Verify companion APK signing certificate
         shell: bash

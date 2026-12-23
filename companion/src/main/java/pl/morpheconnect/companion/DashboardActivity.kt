@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 
 /** MCC Graphite + Amber: real playback state, not a second playback engine. */
 class DashboardActivity : ComponentActivity() {
+    private val hostRole get() = DeviceRole.isHost
     private val bg = 0xff0e0f12.toInt()
     private val panel = 0xff1c1d21.toInt()
     private val edge = 0xff34353a.toInt()
@@ -109,7 +110,7 @@ class DashboardActivity : ComponentActivity() {
         setPadding(dp(1),0,dp(1),0); minimumHeight=dp(32)
     }
     private fun req(op: String) = JSONObject().put("op",op)
-    private fun selected() = getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected","").orEmpty()
+    private fun selected() = if (hostRole) "" else getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected","").orEmpty()
     private fun current(s: JSONObject): JSONObject? {
         val rows = s.optJSONArray("items") ?: return null
         return (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull { it.optBoolean("current") }
@@ -141,8 +142,9 @@ class DashboardActivity : ComponentActivity() {
         add(info,device); add(info,connection,4)
         targetRow.addView(info,LinearLayout.LayoutParams(0,-2,1f))
         targetRow.addView(glyph("wifi",ink),LinearLayout.LayoutParams(dp(22),dp(22)).apply{marginEnd=dp(10)})
-        targetRow.addView(glyph("chevron",muted),LinearLayout.LayoutParams(dp(16),dp(20)))
-        add(target,targetRow); target.setOnClickListener{devices()}; target.isFocusable=true
+        if (!hostRole) targetRow.addView(glyph("chevron",muted),LinearLayout.LayoutParams(dp(16),dp(20)))
+        add(target,targetRow)
+        if (!hostRole) { target.setOnClickListener{devices()}; target.isFocusable=true }
         add(root,target,8)
         val now = card().apply { background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff3a3025.toInt(),0xff24201d.toInt(),0xff151619.toInt())).apply { cornerRadius=dp(16).toFloat(); setStroke(dp(1),0xff514238.toInt()) } }
         val media = row()
@@ -182,12 +184,6 @@ class DashboardActivity : ComponentActivity() {
         controls.addView(play,LinearLayout.LayoutParams(dp(68),dp(68)).apply{marginStart=dp(21);marginEnd=dp(21)})
         controls.addView(next); add(now,controls,10)
         add(root,now,10)
-        val shortcuts=row()
-        weighted(shortcuts,tile("transfer","Transfer"){openMusic()})
-        weighted(shortcuts,tile("queue","Kolejka"){openMusic()})
-        weighted(shortcuts,tile("volume","Głośność"){volumeCard.visibility=if(volumeCard.visibility==View.VISIBLE) View.GONE else View.VISIBLE})
-        weighted(shortcuts,tile("device","Urządzenia"){devices()})
-        add(root,shortcuts,10)
         volumeCard=card()
         volumeText=label("GŁOŚNOŚĆ  --",13f,amber,true); add(volumeCard,volumeText)
         volume=seek()
@@ -203,13 +199,12 @@ class DashboardActivity : ComponentActivity() {
                 drainVolume()
             }
         })
-        add(volumeCard,volume,4); add(root,volumeCard,8); volumeCard.visibility=View.GONE
+        add(volumeCard,volume,4); add(root,volumeCard,8); volumeCard.visibility=View.VISIBLE
         val qCard=card()
         val qHeader=row()
         qHeader.addView(glyph("queue",ink),LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginEnd=dp(8)})
         queueHeading=label("Następne utwory",14f,ink,true)
         qHeader.addView(queueHeading,LinearLayout.LayoutParams(0,-2,1f))
-        qHeader.addView(iconButton("chevron","Kolejka w MYM",40){openMusic()})
         add(qCard,qHeader); queue=column(); add(qCard,queue,4); add(root,qCard,10)
         val radioCard=row().apply {
             background=surface(0xff49382c.toInt(),0xff211d1e.toInt(),14,0xff574337.toInt())
@@ -229,7 +224,7 @@ class DashboardActivity : ComponentActivity() {
 
     private fun snapshot(): JSONObject {
         val id=selected()
-        if(id.isNotEmpty()) return remote.call(req("VIEW"))
+        if(id.isNotEmpty() || !hostRole) return remote.call(req("VIEW"))
         val base=remote.call(req("VIEW"))
         if(base.optJSONObject("radio")?.optBoolean("active")!=true) {
             val music=runCatching { local?.call(req("SNAPSHOT")) }.getOrNull()
@@ -299,6 +294,7 @@ class DashboardActivity : ComponentActivity() {
     }
     private fun transport(action:String,position:Long=0) {
         val id=selected()
+        if (!hostRole && id.isEmpty()) { error.text="Wybierz odtwarzacz Note 4."; return }
         val radio=state.optJSONObject("radio")
         val item=current(state)
         command {
@@ -325,8 +321,8 @@ class DashboardActivity : ComponentActivity() {
         state=s
         val id=selected()
         val ok=s.optBoolean("ok") && (id.isEmpty() || s.optString("connection")=="connected")
-        device.text=s.optString("deviceName",if(id.isEmpty()) deviceName(this) else getSharedPreferences("lan_client",MODE_PRIVATE).getString("last_name.$id","Odtwarzacz Wi-Fi").orEmpty())
-        connection.text=if(!ok) "●  Brak połączenia" else if(id.isEmpty()) "●  Odtwarzanie lokalne" else "●  Połączono przez Wi-Fi"
+        device.text=s.optString("deviceName",if(hostRole) deviceName(this) else if(id.isEmpty()) "Note 4" else getSharedPreferences("lan_client",MODE_PRIVATE).getString("last_name.$id","Odtwarzacz Wi-Fi").orEmpty())
+        connection.text=if(!ok) "●  Brak połączenia" else if(hostRole) "●  Odtwarzacz Note 4" else "●  Połączono przez Wi-Fi"
         connection.setTextColor(if(ok) 0xff91c7a2.toInt() else muted)
         val r=s.optJSONObject("radio")
         val radio=r?.optBoolean("active")==true
@@ -357,11 +353,11 @@ class DashboardActivity : ComponentActivity() {
         } else if(v==null) volumeText.text="GŁOŚNOŚĆ  —"
         val rows=s.optJSONArray("items")
         val upcoming=if(rows==null || !ok || radio) emptyList() else (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.dropWhile { !it.optBoolean("current") }.drop(1)
-        val sig=upcoming.take(3).joinToString("|") { it.optString("id")+it.optString("title")+it.optString("artist") }
+        val sig=upcoming.joinToString("|") { it.optString("id")+it.optString("title")+it.optString("artist") }
         if(queue.tag!=sig) {
             queue.tag=sig; queue.removeAllViews()
             if(upcoming.isEmpty()) add(queue,label("Brak dostępnej kolejki",12f,muted),3)
-            upcoming.take(3).forEach { entry ->
+            upcoming.forEach { entry ->
                 val r=row()
                 val img=glyph("wave").apply{background=surface(radius=6);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP}
                 r.addView(img,LinearLayout.LayoutParams(dp(39),dp(39)).apply{marginEnd=dp(10)})
@@ -395,7 +391,7 @@ class DashboardActivity : ComponentActivity() {
         fetchArt(key) { if(artKey==key) artwork.setImageBitmap(it) }
     }
     private fun devices() {
-        if(commandPending) return
+        if(hostRole || commandPending) return
         commandPending=true
         worker.execute {
             val list=runCatching { remote.call(req("LAN_LIST")) }
@@ -403,8 +399,8 @@ class DashboardActivity : ComponentActivity() {
                 commandPending=false
                 if(!running) return@post
                 val rows=list.getOrNull()?.optJSONArray("players")
-                val labels=mutableListOf("Ten telefon")
-                val ids=mutableListOf("")
+                val labels=mutableListOf<String>()
+                val ids=mutableListOf<String>()
                 if(rows!=null) for(i in 0 until rows.length()) {
                     val r=rows.optJSONObject(i) ?: continue
                     if(r.optBoolean("paired") && !r.optBoolean("unavailable")) { labels.add(r.optString("name")); ids.add(r.optString("id")) }
@@ -416,7 +412,7 @@ class DashboardActivity : ComponentActivity() {
                           val target = ids[i]
                           if(target != active) command {
                               check(selected() == active) { "Odtwarzacz został zmieniony." }
-                              val request = if(target.isEmpty()) req("LAN_LOCAL") else req("LAN_SELECT").put("player",target)
+                              val request = req("LAN_SELECT").put("player",target)
                               val result = remote.call(request)
                               if(result.optBoolean("ok")) RemoteMediaService.reconcile(this, result)
                               result
@@ -429,8 +425,8 @@ class DashboardActivity : ComponentActivity() {
     }
     private fun radio() {
         val stations=RadioEngine.stationCatalog()
-        val choices=(0 until stations.length()).mapNotNull { stations.optJSONObject(it) }.filter { it.optString("category")=="RELAX" }
-        android.app.AlertDialog.Builder(this).setTitle("Radio RELAX")
+        val choices=(0 until stations.length()).mapNotNull { stations.optJSONObject(it) }
+        android.app.AlertDialog.Builder(this).setTitle("Radio")
             .setItems(choices.map { it.optString("name") }.toTypedArray()) { _, i ->
                 val id=selected()
                 command { check(id==selected()); remote.call(req("RADIO_PLAY").put("station",choices[i].getString("id"))) }
@@ -438,7 +434,8 @@ class DashboardActivity : ComponentActivity() {
     }
     override fun onStart() {
         super.onStart(); running=true; artKey="-" ; if(::queue.isInitialized) queue.tag=null
-        if(pairingCapability(this)!=null) local=LocalPlayer(this).also { runCatching { it.bind() } }
+        if(hostRole && pairingCapability(this)!=null) local=LocalPlayer(this).also { runCatching { it.bind() } }
+        if(!hostRole) stopService(Intent(this, PlayerHostService::class.java))
         RemoteMediaService.reconcile(this)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
