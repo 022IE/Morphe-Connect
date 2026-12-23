@@ -2,6 +2,13 @@ name: Build diagnostic APK
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'companion/**'
+      - 'morphe/**'
+      - '*.gradle'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 permissions:
   contents: read

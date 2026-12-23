@@ -23,22 +23,49 @@ class BridgeClient(private val context: Context) {
  check(service.transact(IBinder.FIRST_CALL_TRANSACTION,data,reply,0))
  reply.readException()
  val result=JSONObject(reply.readString() ?: "{}")
- report("$op ok="+result.optBoolean("ok")+" items="+(result.optJSONArray("items")?.length() ?: 0))
+ val status = "$op ok=" + result.optBoolean("ok") + " items=" +
+     (result.optJSONArray("items")?.length() ?: 0)
+ report(if (result.optBoolean("ok")) status else "$status error=" + result.optString("error"))
  return result
  } finally {data.recycle();reply.recycle()}
  }
  call(JSONObject().put("op","HELLO"))
  val initial=call(JSONObject().put("op","SNAPSHOT"))
- if ((context as? android.app.Activity)?.intent?.getBooleanExtra("test_controls",false)==true) {
- fun current(s:JSONObject):JSONObject { val a=s.getJSONArray("items"); return (0 until a.length()).map { a.getJSONObject(it) }.first { it.optBoolean("current") } }
- fun command(op:String, item:JSONObject?=null, playing:Boolean?=null):JSONObject { val q=JSONObject().put("op",op).put("id",java.util.UUID.randomUUID().toString()); if(item!=null){q.put("item",item.getString("id")).put("videoId",item.getString("videoId"))}; if(playing!=null)q.put("playing",playing); return call(q) }
- val original=current(initial)
- try {
- check(command("PLAY",original,true).optBoolean("ok")); Thread.sleep(2500); report("CONTROL PLAY clock="+call(JSONObject().put("op","SNAPSHOT")).optJSONObject("clock"))
- check(command("SKIP_NEXT").optBoolean("ok")); Thread.sleep(2500); val next=current(call(JSONObject().put("op","SNAPSHOT"))); check(next.getString("id")!=original.getString("id")); report("CONTROL NEXT PASS")
- check(command("SKIP_PREVIOUS").optBoolean("ok")); Thread.sleep(2500); check(current(call(JSONObject().put("op","SNAPSHOT")).getString("id")==original.getString("id")); report("CONTROL PREVIOUS PASS")
- } finally { val now=current(call(JSONObject().put("op","SNAPSHOT"))); command("PLAY",now,false); Thread.sleep(1000); report("CONTROL PAUSE clock="+call(JSONObject().put("op","SNAPSHOT")).optJSONObject("clock")) }
+ val source = (context as? android.app.Activity)?.intent
+ if (source?.component?.className == "pl.morpheconnect.companion.BridgeTest" &&
+     source.getBooleanExtra("test_controls", false)) {
+     fun current(snapshot: JSONObject): JSONObject {
+         val items = snapshot.getJSONArray("items")
+         return (0 until items.length()).map(items::getJSONObject).first { it.optBoolean("current") }
+     }
+     fun command(op: String, item: JSONObject? = null, playing: Boolean? = null): JSONObject {
+         val request = JSONObject().put("op", op).put("id", java.util.UUID.randomUUID().toString())
+         if (item != null) request.put("item", item.getString("id")).put("videoId", item.getString("videoId"))
+         if (playing != null) request.put("playing", playing)
+         return call(request)
+     }
+     fun snapshot() = call(JSONObject().put("op", "SNAPSHOT"))
+     val original = current(initial)
+     try {
+         check(command("PLAY", original, true).optBoolean("ok"))
+         Thread.sleep(2500)
+         report("CONTROL PLAY clock=" + snapshot().optJSONObject("clock"))
+         check(command("SKIP_NEXT").optBoolean("ok"))
+         Thread.sleep(2500)
+         check(current(snapshot()).getString("id") != original.getString("id"))
+         report("CONTROL NEXT PASS")
+         check(command("SKIP_PREVIOUS").optBoolean("ok"))
+         Thread.sleep(2500)
+         check(current(snapshot()).getString("id") == original.getString("id"))
+         report("CONTROL PREVIOUS PASS")
+     } finally {
+         val now = current(snapshot())
+         command("PLAY", now, false)
+         Thread.sleep(1000)
+         report("CONTROL PAUSE clock=" + snapshot().optJSONObject("clock"))
+     }
  }
+
  } catch(e:Exception){report("Bridge error: "+e.javaClass.simpleName)}
  }
  }

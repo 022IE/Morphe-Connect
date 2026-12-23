@@ -12,8 +12,40 @@ Network music player based on Galaxy Note 4 SM-N910C, LineageOS 18.1 (Android 11
 ## Safety of tests
 No playback, queue mutations, ratings, account changes or screen wake until explicitly approved. First diagnostic client should bind MediaBrowser, inspect root/children and MediaController state, and log callbacks without issuing transport commands. Connection itself must be monitored for side effects.
 
-## Next steps
-1. Build Android diagnostic APK in GitHub Actions (JDK17, Gradle8.7, SDK34, minSdk26).
-2. Test MediaBrowser authorization and metadata, queue, artwork and callbacks.
-3. Test transport commands only after approval.
-4. Design LAN authenticated control API, shared state and remote clients.
+## Wi-Fi player
+
+1. Install Companion on the Note 4 and on each phone used as a controller. In Morphe Jam settings,
+   select `pl.morpheconnect.companion` as the Companion package and pair Morphe on each device.
+2. Connect both devices to the same Wi-Fi network. Open Companion on the Note 4, tap
+   **Udostępnij ten odtwarzacz przez Wi-Fi**, then **Pokaż kod parowania Wi-Fi**.
+3. On the controller, open Morphe's native Jam panel and tap **Odtwarzacz Wi-Fi**.
+   Select the Note 4 and enter its pairing code. Use **Ten telefon** to clear the remote selection.
+   Keep the code private since it grants playback control.
+4. If the remote queue is unavailable, open Morphe on the Note 4 and start or load a local queue.
+   The controller displays the error returned by Morphe when the local bridge cannot read the queue.
+
+Companion discovers the host using DNS-SD/mDNS (`_morpheconnect._tcp.`). Pairing pins the host's TLS
+certificate and provides a separate random credential for playback commands. The Note 4 runs a
+foreground service while sharing. The controller does not need to share its own player.
+
+### Native Morphe integration
+
+The Companion APK and the Morphe patch are separate deliverables. The Companion build alone
+does not add the picker to an installed Morphe APK.
+
+Apply `morphe/wifi-player.patch` to MorpheApp/morphe-patches at
+`c564212082802fad67b60608d4615fbc3beea083`, then build the patch bundle using the upstream build.
+Apply the Jam patch to the supported YouTube Music APK through the normal Morphe patching flow.
+Keep the installed Morphe package name `app.morphe.android.apps.youtube.music` for Companion pairing.
+
+```sh
+git clone https://github.com/MorpheApp/morphe-patches.git upstream
+git -C upstream checkout c564212082802fad67b60608d4615fbc3beea083
+git -C upstream apply "$PWD/morphe/wifi-player.patch"
+cd upstream
+./gradlew :patches:buildAndroid --no-daemon
+```
+
+The optional Binder transport diagnostic explicitly changes playback. Invoke
+`pl.morpheconnect.companion/.BridgeTest` with `--ez test_controls true` from ADB after authorizing a
+playback test. Android restricts that entry point to callers with the `DUMP` permission.

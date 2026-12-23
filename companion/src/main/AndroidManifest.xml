@@ -1,1 +1,32 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"><queries><package android:name="app.morphe.android.apps.youtube.music"/></queries><application android:label="Morphe Connect Companion" android:allowBackup="false"><activity android:name=".MainActivity" android:exported="true"/><service android:name=".JamService" android:exported="true"/></application></manifest>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <queries>
+        <package android:name="app.morphe.android.apps.youtube.music" />
+    </queries>
+    <application android:label="Morphe Connect Companion" android:allowBackup="false">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ShareTrackActivity" android:label="Odtwórz na Note 4"
+            android:exported="true" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name=".BridgeTest" android:targetActivity=".MainActivity"
+            android:exported="true" android:permission="android.permission.DUMP" />
+        <service android:name=".JamService" android:exported="true" />
+        <service android:name=".PlayerHostService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+    </application>
+</manifest>
