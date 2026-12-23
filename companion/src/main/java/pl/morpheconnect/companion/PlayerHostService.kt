@@ -79,7 +79,7 @@ internal class PlayerHostService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
+        if (DeviceRole.isHost) instance = this
     }
 
     // Keep the receiver responsive even when the Wi-Fi chipset would otherwise
@@ -302,6 +302,10 @@ internal class PlayerHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!DeviceRole.isHost) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == "STOP") {
             recovery.clear()
             sleep.clear()
@@ -786,9 +790,11 @@ internal class PlayerHostService : Service() {
         connections.forEach { runCatching { it.close() } }
         workers.shutdownNow()
         smartWorker.shutdownNow()
-        smart.releaseOnShutdown()
-        radio.close()
-        player.close()
+        if (DeviceRole.isHost) {
+            smart.releaseOnShutdown()
+            radio.close()
+            player.close()
+        }
         if (hostStatus.active) hostStatus = Status()
         super.onDestroy()
     }
@@ -813,6 +819,7 @@ internal class PlayerHostService : Service() {
         }
 
         fun localCommand(context: android.content.Context, request: JSONObject): JSONObject {
+            if (!DeviceRole.isHost) return playerError("Pilot Wi-Fi nie może uruchomić lokalnego odtwarzacza.")
             val op = request.getString("op")
             var service = instance
             if (service == null && op != "RADIO_PLAY" && op != "SLEEP_SET" && !op.startsWith("TRANSFER_")) {

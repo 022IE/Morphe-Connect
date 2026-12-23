@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 
 /** MCC Graphite + Amber: real playback state, not a second playback engine. */
 class DashboardActivity : ComponentActivity() {
+    private val hostRole get() = DeviceRole.isHost
     private val bg = 0xff0e0f12.toInt()
     private val panel = 0xff1c1d21.toInt()
     private val edge = 0xff34353a.toInt()
@@ -109,7 +110,7 @@ class DashboardActivity : ComponentActivity() {
         setPadding(dp(1),0,dp(1),0); minimumHeight=dp(32)
     }
     private fun req(op: String) = JSONObject().put("op",op)
-    private fun selected() = getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected","").orEmpty()
+    private fun selected() = if (hostRole) "" else getSharedPreferences("lan_client",MODE_PRIVATE).getString("selected","").orEmpty()
     private fun current(s: JSONObject): JSONObject? {
         val rows = s.optJSONArray("items") ?: return null
         return (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull { it.optBoolean("current") }
@@ -141,8 +142,9 @@ class DashboardActivity : ComponentActivity() {
         add(info,device); add(info,connection,4)
         targetRow.addView(info,LinearLayout.LayoutParams(0,-2,1f))
         targetRow.addView(glyph("wifi",ink),LinearLayout.LayoutParams(dp(22),dp(22)).apply{marginEnd=dp(10)})
-        targetRow.addView(glyph("chevron",muted),LinearLayout.LayoutParams(dp(16),dp(20)))
-        add(target,targetRow); target.setOnClickListener{devices()}; target.isFocusable=true
+        if (!hostRole) targetRow.addView(glyph("chevron",muted),LinearLayout.LayoutParams(dp(16),dp(20)))
+        add(target,targetRow)
+        if (!hostRole) { target.setOnClickListener{devices()}; target.isFocusable=true }
         add(root,target,8)
         val now = card().apply { background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff3a3025.toInt(),0xff24201d.toInt(),0xff151619.toInt())).apply { cornerRadius=dp(16).toFloat(); setStroke(dp(1),0xff514238.toInt()) } }
         val media = row()
@@ -222,7 +224,7 @@ class DashboardActivity : ComponentActivity() {
 
     private fun snapshot(): JSONObject {
         val id=selected()
-        if(id.isNotEmpty()) return remote.call(req("VIEW"))
+        if(id.isNotEmpty() || !hostRole) return remote.call(req("VIEW"))
         val base=remote.call(req("VIEW"))
         if(base.optJSONObject("radio")?.optBoolean("active")!=true) {
             val music=runCatching { local?.call(req("SNAPSHOT")) }.getOrNull()
@@ -292,6 +294,7 @@ class DashboardActivity : ComponentActivity() {
     }
     private fun transport(action:String,position:Long=0) {
         val id=selected()
+        if (!hostRole && id.isEmpty()) { error.text="Wybierz odtwarzacz Note 4."; return }
         val radio=state.optJSONObject("radio")
         val item=current(state)
         command {
@@ -318,8 +321,8 @@ class DashboardActivity : ComponentActivity() {
         state=s
         val id=selected()
         val ok=s.optBoolean("ok") && (id.isEmpty() || s.optString("connection")=="connected")
-        device.text=s.optString("deviceName",if(id.isEmpty()) deviceName(this) else getSharedPreferences("lan_client",MODE_PRIVATE).getString("last_name.$id","Odtwarzacz Wi-Fi").orEmpty())
-        connection.text=if(!ok) "●  Brak połączenia" else if(id.isEmpty()) "●  Odtwarzanie lokalne" else "●  Połączono przez Wi-Fi"
+        device.text=s.optString("deviceName",if(hostRole) deviceName(this) else if(id.isEmpty()) "Note 4" else getSharedPreferences("lan_client",MODE_PRIVATE).getString("last_name.$id","Odtwarzacz Wi-Fi").orEmpty())
+        connection.text=if(!ok) "●  Brak połączenia" else if(hostRole) "●  Odtwarzacz Note 4" else "●  Połączono przez Wi-Fi"
         connection.setTextColor(if(ok) 0xff91c7a2.toInt() else muted)
         val r=s.optJSONObject("radio")
         val radio=r?.optBoolean("active")==true
@@ -388,7 +391,7 @@ class DashboardActivity : ComponentActivity() {
         fetchArt(key) { if(artKey==key) artwork.setImageBitmap(it) }
     }
     private fun devices() {
-        if(commandPending) return
+        if(hostRole || commandPending) return
         commandPending=true
         worker.execute {
             val list=runCatching { remote.call(req("LAN_LIST")) }
@@ -396,8 +399,8 @@ class DashboardActivity : ComponentActivity() {
                 commandPending=false
                 if(!running) return@post
                 val rows=list.getOrNull()?.optJSONArray("players")
-                val labels=mutableListOf("Ten telefon")
-                val ids=mutableListOf("")
+                val labels=mutableListOf<String>()
+                val ids=mutableListOf<String>()
                 if(rows!=null) for(i in 0 until rows.length()) {
                     val r=rows.optJSONObject(i) ?: continue
                     if(r.optBoolean("paired") && !r.optBoolean("unavailable")) { labels.add(r.optString("name")); ids.add(r.optString("id")) }
@@ -409,7 +412,7 @@ class DashboardActivity : ComponentActivity() {
                           val target = ids[i]
                           if(target != active) command {
                               check(selected() == active) { "Odtwarzacz został zmieniony." }
-                              val request = if(target.isEmpty()) req("LAN_LOCAL") else req("LAN_SELECT").put("player",target)
+                              val request = req("LAN_SELECT").put("player",target)
                               val result = remote.call(request)
                               if(result.optBoolean("ok")) RemoteMediaService.reconcile(this, result)
                               result
@@ -431,7 +434,8 @@ class DashboardActivity : ComponentActivity() {
     }
     override fun onStart() {
         super.onStart(); running=true; artKey="-" ; if(::queue.isInitialized) queue.tag=null
-        if(pairingCapability(this)!=null) local=LocalPlayer(this).also { runCatching { it.bind() } }
+        if(hostRole && pairingCapability(this)!=null) local=LocalPlayer(this).also { runCatching { it.bind() } }
+        if(!hostRole) stopService(Intent(this, PlayerHostService::class.java))
         RemoteMediaService.reconcile(this)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&

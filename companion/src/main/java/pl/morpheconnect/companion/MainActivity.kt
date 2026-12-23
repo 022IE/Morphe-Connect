@@ -17,6 +17,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
+    private val hostRole get() = DeviceRole.isHost
     private var bridge: BridgeClient? = null
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var playerStatus: TextView
@@ -35,7 +36,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateSmartButton() {
-        if (!::smartButton.isInitialized) return
+        if (!hostRole || !::smartButton.isInitialized) return
         val enabled = getSharedPreferences("smart_volume", MODE_PRIVATE).getBoolean("enabled", false) &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         smartButton.text = if (enabled) "SmartVolume: włączony — wyłącz" else "SmartVolume: włącz wyrównywanie"
@@ -45,8 +46,10 @@ class MainActivity : ComponentActivity() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            showStatus()
-            amplifierStatus.text = AmplifierPower.status
+            if (hostRole) {
+                showStatus()
+                amplifierStatus.text = AmplifierPower.status
+            }
             handler.postDelayed(this, 750)
         }
     }
@@ -80,12 +83,13 @@ class MainActivity : ComponentActivity() {
             setPadding(padding, padding, padding, padding)
         }
         val pairingStatus = TextView(this).apply {
-            text = if (paired) "Sparowano z Morphe." else "Sparuj Companion w ustawieniach Jam w Morphe."
+            text = "Rola: ${DeviceRole.label}\n" + if (paired) "Sparowano z Morphe." else "Sparuj Companion w ustawieniach Jam w Morphe."
         }
         playerStatus = TextView(this)
         start = Button(this).apply {
             text = "Udostępnij ten odtwarzacz przez Wi-Fi"
             setOnClickListener {
+                if (!hostRole) return@setOnClickListener
                 startForegroundService(Intent(this@MainActivity, PlayerHostService::class.java))
             }
         }
@@ -201,11 +205,12 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { showAmplifierSettings(this@MainActivity) }
         }
         amplifierStatus = TextView(this).apply { text = AmplifierPower.status }
-        listOf(pairingStatus, scan, scanStatus, playerStatus, start, stop, smartButton, autoStart, fade, recovery, name, schedule, amplifier, amplifierStatus, reveal, qr, code, diagnostic)
-            .forEach { content.addView(it) }
+        val roleViews = if (hostRole) listOf(pairingStatus, playerStatus, start, stop, smartButton, autoStart, fade, recovery, name, schedule, amplifier, amplifierStatus, reveal, qr, code, diagnostic)
+            else listOf(pairingStatus, scan, scanStatus, diagnostic)
+        roleViews.forEach { content.addView(it) }
         setContentView(ScrollView(this).apply { addView(content) })
 
-        if (paired && intent.component?.className == "pl.morpheconnect.companion.BridgeTest") {
+        if (hostRole && paired && intent.component?.className == "pl.morpheconnect.companion.BridgeTest") {
             bridge = BridgeClient(this)
             bridge?.probe { line ->
                 android.util.Log.i("ConnectCompanion", line)
@@ -215,6 +220,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showVolumeSchedule() {
+        if (!hostRole) return
         val prefs = getSharedPreferences("host_config",MODE_PRIVATE)
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,16,32,16) }
         val toggle = android.widget.Switch(this).apply {
@@ -269,17 +275,17 @@ class MainActivity : ComponentActivity() {
             text = buildString {
                 appendLine("MCC: $mcc")
                 appendLine("MYM: $mym")
-                appendLine("Rola: " + if (selected) "sterownik Wi-Fi" else if (host.active) "host" else "lokalnie")
-                appendLine("Połączenie: " + if (selected) connection.getString("state", "connecting") else host.message)
+                appendLine("Rola: " + DeviceRole.label)
+                appendLine("Połączenie: " + if (hostRole) host.message else if (selected) connection.getString("state", "connecting") else "Nie wybrano Note 4")
                 val latency = connection.getLong("latency", -1)
                 appendLine("Opóźnienie: " + if (selected && latency >= 0) "$latency ms" else "—")
                 appendLine("Protokół: " + connection.getString("protocol","—"))
                 appendLine("Heartbeat: " + connection.getLong("heartbeatAge",-1) + " ms")
-                appendLine("Limit lokalny: " + VolumeLimit(this@MainActivity).percent() + "%")
+                if (hostRole) appendLine("Limit lokalny: " + VolumeLimit(this@MainActivity).percent() + "%")
                 appendLine("Źródło: " + if (selected) connection.getString("source", "—") else source.getString("source", "music"))
                 appendLine("Ostatnia stacja: " + source.getString("station", "—"))
-                appendLine("SmartVolume: " + if (selected) connection.getString("smart", "—") else PlayerHostService.localDiagnostics())
-                appendLine(AmplifierPower.status)
+                appendLine("SmartVolume: " + if (hostRole) PlayerHostService.localDiagnostics() else connection.getString("smart", "—"))
+                if (hostRole) appendLine(AmplifierPower.status)
                 appendLine("Ostatni błąd połączenia: " + connection.getString("error", ""))
             }
         }
@@ -289,6 +295,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showStatus() {
+        if (!hostRole) return
         val state = PlayerHostService.hostStatus
         if (shownStatus == state && shownCodeVisible == codeVisible) return
         shownStatus = state

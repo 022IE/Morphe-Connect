@@ -27,6 +27,10 @@ internal class RemotePlayer(private val context: Context) {
             sharedInstance ?: RemotePlayer(context.applicationContext).also { sharedInstance = it }
     }
     private val prefs = context.playerPreferences
+    init {
+        // A dedicated host never uses an old controller selection from a prior build.
+        if (DeviceRole.isHost && prefs.contains("selected")) prefs.edit().remove("selected").commit()
+    }
     private var pendingLocalTransfer: Pair<String, JSONObject>? = null
     private val discovery = PlayerDiscovery(context)
     private var players = emptyMap<String, PlayerDiscovery.Player>()
@@ -63,7 +67,7 @@ internal class RemotePlayer(private val context: Context) {
             pendingLocalTransfer = null
             check(prefs.edit().remove("selected").commit())
             resetConnection()
-            connection("local")
+            connection(if (DeviceRole.isHost) "local" else "disconnected")
             idleView()
         }
         "VIEW" -> view()
@@ -96,6 +100,7 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     private fun localVolume(value: Int? = null): JSONObject {
+        if (!DeviceRole.isHost) return playerError("Pilot: wybierz odtwarzacz Note 4.")
         val audio = context.getSystemService(android.media.AudioManager::class.java)
         val stream = android.media.AudioManager.STREAM_MUSIC
         val min = if (android.os.Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
@@ -107,16 +112,19 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     private fun idleView(): JSONObject {
+        if (!DeviceRole.isHost) return playerError("Nie wybrano odtwarzacza Note 4.")
+            .put("session", JSONObject().put("role", "Idle").put("paired", false).put("deviceRole", "Pilot"))
+            .put("connection", "disconnected").put("deviceName", "Note 4")
         val state = runCatching { localRadio(JSONObject().put("op", "RADIO_STATUS")) }
             .getOrElse { JSONObject().put("ok", true) }
         return state.put("session", JSONObject().put("role", "Idle").put("paired", true))
-            .put("connection", "local").put("hostVolume",localVolume()).put("deviceName",deviceName(context))
+            .put("connection", "local").put("hostVolume",localVolume()).put("deviceName",deviceName(context)).put("deviceRole","Host")
     }
 
     private fun participantSession(id: String) = JSONObject()
         .put("role", "Participant").put("paired", true).put("lan", true)
         .put("transport", "LAN")
-        .put("allowGuestEdits", true).put("id", id)
+        .put("allowGuestEdits", true).put("id", id).put("deviceRole","Pilot")
 
     private fun view(): JSONObject {
         val id = prefs.getString("selected", null) ?: return idleView()
@@ -152,6 +160,7 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     private fun list(): JSONObject {
+        if (DeviceRole.isHost) return JSONObject().put("ok", true).put("players", JSONArray()).put("selected", "")
         players = if (context.wifiNetwork() != null)
             runCatching { discovery.scan().associateBy { it.id } }.getOrElse { emptyMap() }
         else emptyMap()
@@ -175,6 +184,7 @@ internal class RemotePlayer(private val context: Context) {
         pendingLocalTransfer = null
         val source = prefs.getString("selected", null)
         val target = if (localTarget) null else request.getString("player")
+        require(!DeviceRole.isHost && !localTarget && source != null) { "Transfer lokalny niedostępny w tej roli." }
         require(source != target) { "Odtwarzacz jest już aktywny." }
         val destinationCode = target?.let { id ->
             PlayerCode.parse(request.optString("code").ifBlank {
@@ -228,6 +238,7 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     private fun finishLocalTransfer(request: JSONObject): JSONObject {
+        require(DeviceRole.isHost) { "Pilot nie uruchamia lokalnego odtwarzania." }
         val pending = checkNotNull(pendingLocalTransfer) { "Brak oczekującego transferu." }
         check(prefs.getString("selected",null)==null && request.optString("ticket")==pending.first)
         pendingLocalTransfer = null
@@ -265,6 +276,7 @@ internal class RemotePlayer(private val context: Context) {
     }
 
     private fun select(request: JSONObject): JSONObject {
+        require(!DeviceRole.isHost) { "Note 4 jest dedykowanym odtwarzaczem, nie pilotem." }
         pendingLocalTransfer = null
         val id = request.getString("player")
         val provided = request.optString("code")
@@ -275,9 +287,7 @@ internal class RemotePlayer(private val context: Context) {
         val address = resolve(id, usePreviousScan = true)
         val hello = exchange(address, code, JSONObject().put("op", "HELLO"))
         if (!hello.optBoolean("ok")) return hello
-        // A successful explicit switch must not leave the controller's local radio playing.
-        val stopped = localRadio(JSONObject().put("op", "RADIO_STOP"))
-        check(stopped.optBoolean("ok")) { "Nie udało się zatrzymać lokalnego radia." }
+        // A pilot never starts or controls a local receiver.
         events.stop()
         confirmedVolume = null; confirmedVolumeUntil = 0L
         check(prefs.edit().putString(code.preferenceKey(), code.toString()).putString("selected", id).commit())
